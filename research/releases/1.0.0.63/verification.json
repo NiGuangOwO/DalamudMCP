@@ -1,0 +1,47 @@
+{
+  "version": "1.0.0.63",
+  "sourceCommit": "41494c1eef9cdf82077ee65aa97bb4d1c644563e",
+  "releaseTag": "v1.0.0.63",
+  "release": "https://github.com/NiGuangOwO/DalamudMCP/releases/tag/v1.0.0.63",
+  "distributionCommit": "3e68fdee50939c43b44f30dcca58d2e1b141b28e",
+  "verifiedIndex": "https://raw.githubusercontent.com/NiGuangOwO/DalamudPlugins/3e68fdee50939c43b44f30dcca58d2e1b141b28e/pluginmaster.json",
+  "officialPackageSha256": "4287be39e73a5225245d1e66b929f4c68c68e8400cc548dde0032cc99d463346",
+  "releaseAssetsRedownloadedAndVerified": 7,
+  "validationDate": "2026-12-03",
+  "workflow": "https://github.com/NiGuangOwO/DalamudMCP/actions/runs/47104865109",
+  "workflowJobs": {
+    "plan": "success",
+    "build / build": "success",
+    "publish": "success",
+    "sync": "success"
+  },
+  "builds": {
+    "Debug": "passed",
+    "Release": "passed"
+  },
+  "tests": {
+    "NetworkPacketTest": "414/414",
+    "PluginLoadTest": "280/280",
+    "ProtocolSmokeTest": "89/89",
+    "AgentGuidanceTest": "22/22 C# and 23/23 Python",
+    "ReleasePipelineTest": "14 passed"
+  },
+  "offlineClientExecutables": {
+    "archiveCommit": "541bb14a0f7f2e6a2a30ce419e7e64c4a922eb92",
+    "CN7xPassed": 24,
+    "Global7xPassed": 40,
+    "CN6xRefused": 3,
+    "latestArchivedGlobal": "7.58"
+  },
+  "live": {
+    "client": "CN 7.59",
+    "debugBuildMvid": "b448dc70-0aee-4480-b79c-2a93e91da2d6",
+    "debugBuildAndHealthMvidMatched": true,
+    "sendPackets": 2,
+    "receivePackets": 254,
+    "invalidPackets": 0,
+    "contentionDroppedPackets": 0,
+    "hooksDisabledAfterCapture": true,
+    "globalTrafficTested": false
+  }
+}
