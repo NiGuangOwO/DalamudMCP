@@ -795,7 +795,8 @@ public sealed class McpServer : IDisposable
                         "to inspect capture/archive failures; read partial-start, truncation and packet-loss metadata. Server effects are " +
                         "not a complete FFLogs parser or confirmed effective damage/healing. " +
                         "For zone network diagnostics use network_capture_status, then a bounded network_capture_start. " +
-                        "Capture requires login and mutation access, is restricted to a validated game/SDK ABI, and automatically stops. " +
+                        "Capture requires login and mutation access, validates the running SDK's zone transport ABI, and automatically stops. " +
+                        "It pins CN or Global opcode labels from the current world's data center region when recognized. " +
                         "Read session identity, layout/header size, truncation and loss counters before interpreting bytes. " +
                         "network_capture_decode uses caller-declared fields; network_packet_schema inspects bundled elpis definitions and " +
                         "network_capture_parse selects them by captured opcode name/alias/direction with automatic header offsets. " +

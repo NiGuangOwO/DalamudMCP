@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Binary;
 using Dalamud.Hooking;
 using DalamudMCP.Mcp;
 using FFXIVClientStructs.FFXIV.Application.Network;
@@ -8,18 +7,12 @@ using Newtonsoft.Json.Linq;
 namespace DalamudMCP.Network;
 
 /// <summary>
-/// Experimental ABI bridge for the independently inspected CN executable and installed SDK.
-/// Fails closed on a different build. SDK SendPacket is authoritative for the send address;
-/// the adjacent receive wrapper in the SDK's original search copy and its tail target are verified.
+/// Resolves the zone transport against the running SDK and checks its original code
+/// before installing hooks. Unknown instruction or packet layouts fail closed.
 /// Disabled hooks are retained for reuse so Stop does not free an in-flight trampoline.
 /// </summary>
 internal sealed unsafe class PacketHookSource
 {
-    internal const uint SupportedPeTimestamp = 0x6AC3DCC1;
-    internal const uint SupportedImageSize = 0x03811000;
-    internal const int SendRva = 0x01D008B0;
-    internal const int ReceiveRva = 0x01D00890;
-    internal static readonly Guid SupportedSdkMvid = new("3eb275ee-6770-44ea-96e5-3e2bdd9e29c4");
     private readonly GameServices svc;
     private Hook<ZoneClient.Delegates.SendPacket>? send;
     private Hook<ReceiveDelegate>? receive;
@@ -32,14 +25,14 @@ internal sealed unsafe class PacketHookSource
     internal JObject Status()
     {
         var addresses = Resolve();
+        var moduleBase = (long)(svc.SigScanner?.Module?.BaseAddress ?? 0);
         return new JObject
         {
             ["supported"] = addresses.Error == null, ["unavailableReason"] = addresses.Error,
             ["sendEnabled"] = send?.IsEnabled == true, ["receiveEnabled"] = receive?.IsEnabled == true,
             ["sdkMvid"] = typeof(ZoneClient).Assembly.ManifestModule.ModuleVersionId.ToString(),
-            ["supportedSdkMvid"] = SupportedSdkMvid.ToString(),
-            ["supportedPeTimestamp"] = $"0x{SupportedPeTimestamp:X8}", ["supportedImageSize"] = SupportedImageSize,
-            ["sendRva"] = SendRva, ["receiveRva"] = ReceiveRva,
+            ["sendRva"] = addresses.Send == 0 ? (long?)null : (long)addresses.Send - moduleBase,
+            ["receiveRva"] = addresses.Receive == 0 ? (long?)null : (long)addresses.Receive - moduleBase,
             ["sendLayout"] = NativePacketReader.SendLayout, ["sendHeaderBytes"] = 32,
             ["receiveLayout"] = NativePacketReader.ReceiveLayout, ["receiveHeaderBytes"] = 16,
             ["receiveLengthSource"] = "zone_dequeue_descriptor_size_u64",
@@ -54,41 +47,34 @@ internal sealed unsafe class PacketHookSource
         if ((send != null || receive != null) && validated is { } known) return known;
         try
         {
-            if (typeof(ZoneClient).Assembly.ManifestModule.ModuleVersionId != SupportedSdkMvid)
-                return (0, 0, "Unsupported FFXIVClientStructs build; native ABI must be revalidated");
-            var module = (ulong)svc.SigScanner.Module.BaseAddress;
-            var dos = MemoryProbe.TryReadBytes(module, 64, out _);
-            if (dos?.Length != 64 || dos[0] != 'M' || dos[1] != 'Z') return (0, 0, "Game PE header unavailable");
-            var peOffset = BinaryPrimitives.ReadUInt32LittleEndian(dos.AsSpan(60));
-            if (peOffset is < 64 or > 4096) return (0, 0, "Unexpected game PE offset");
-            var pe = MemoryProbe.TryReadBytes(module + peOffset, 84, out _);
-            if (pe?.Length != 84 || BinaryPrimitives.ReadUInt32LittleEndian(pe) != 0x4550 ||
-                BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(4)) != 0x8664 ||
-                BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(8)) != SupportedPeTimestamp ||
-                BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(80)) != SupportedImageSize)
-                return (0, 0, "Unsupported game executable; capture is restricted to the inspected CN PE build");
-            var sendAddress = (nint)ZoneClient.MemberFunctionPointers.SendPacket;
-            if ((ulong)sendAddress != module + SendRva) return (0, 0, "SDK send address differs from inspected game build");
-            var receiveAddress = (nint)(module + ReceiveRva);
-            // The SDK keeps an original module copy specifically for signature/ABI discovery.
-            // Existing Dalamud hooks can patch the live entry; let the SDK hook backend manage
-            // chaining instead of following or rewriting another hook's trampoline ourselves.
-            var codeBase = svc.SigScanner.IsCopy ? (ulong)svc.SigScanner.SearchBase : module;
-            if (codeBase == 0 || codeBase > ulong.MaxValue - SupportedImageSize)
-                return (0, 0, "Original SDK search image is unavailable");
-            var wrapper = MemoryProbe.TryReadBytes(codeBase + ReceiveRva, 19, out _);
-            if (wrapper?.Length != 19 || !NativePacketReader.ValidateReceiveWrapper(wrapper))
-                return (0, 0, "Zone dequeue wrapper differs from inspected ABI in the SDK search image");
-            var tail = (ulong)((long)receiveAddress + 16 + BinaryPrimitives.ReadInt32LittleEndian(wrapper.AsSpan(12)));
-            if (tail != module + 0x1D70230 || !Executable(tail) || !Executable((ulong)sendAddress) || !Executable((ulong)receiveAddress))
-                return (0, 0, "Zone transport function targets are not the inspected executable functions");
-            validated = (sendAddress, receiveAddress, null);
+            var scanner = svc.SigScanner;
+            var textStart = checked((long)scanner.Module.BaseAddress + scanner.TextSectionOffset);
+            var textEnd = checked(textStart + scanner.TextSectionSize);
+            var searchText = (long)scanner.TextSectionBase;
+            var sendAddress = (long)ZoneClient.MemberFunctionPointers.SendPacket;
+            if (sendAddress < textStart || sendAddress >= textEnd || searchText <= 0)
+                return (0, 0, "SDK ZoneClient.SendPacket is unresolved or outside the game's .text section");
+
+            // The SDK's search image preserves original bytes when live entries are
+            // already hooked. Hook creation itself remains the SDK backend's job.
+            byte[]? ReadText(long address, int length) =>
+                address >= textStart && address <= textEnd - length
+                    ? MemoryProbe.TryReadBytes((ulong)checked(searchText + (address - textStart)), length, out _)
+                    : null;
+
+            var abi = PacketHookAbi.Resolve(sendAddress, ReadText);
+            if (abi.Error != null) return (0, 0, abi.Error);
+            if (!Executable(sendAddress) || !Executable(abi.Receive) ||
+                !Executable(abi.SendTransport) || !Executable(abi.ReceiveTransport))
+                return (0, 0, "Zone wrappers or transport targets do not reside in executable game memory");
+            validated = ((nint)sendAddress, (nint)abi.Receive, null);
             return validated.Value;
         }
         catch (Exception ex) { return (0, 0, "Native capture unavailable: " + ex.GetType().Name); }
     }
 
-    private static bool Executable(ulong address) => MemoryProbe.Query(address) is { Executable: true, Readable: true, Guarded: false, Committed: true };
+    private static bool Executable(long address) => address > 0 &&
+        MemoryProbe.Query((ulong)address) is { Executable: true, Readable: true, Guarded: false, Committed: true };
 
     internal void Start(PacketCapture next)
     {

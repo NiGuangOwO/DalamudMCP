@@ -8,6 +8,7 @@
     <Compile Include="../../src/DalamudMCP/Network/NetworkStartupUpdates.cs" Link="NetworkStartupUpdates.cs" />
     <EmbeddedResource Include="../../src/DalamudMCP/Network/Data/elpis-schemas.json" LogicalName="DalamudMCP.elpis-schemas.json" />
     <Compile Include="../../src/DalamudMCP/Network/NativePacketReader.cs" Link="NativePacketReader.cs" />
+    <Compile Include="../../src/DalamudMCP/Network/PacketHookAbi.cs" Link="PacketHookAbi.cs" />
     <Compile Include="../../src/DalamudMCP/Network/OpcodeDataset.cs" Link="OpcodeDataset.cs" />
     <Compile Include="../../src/DalamudMCP/Network/OpcodeCatalog.cs" Link="OpcodeCatalog.cs" />
     <EmbeddedResource Include="../../src/DalamudMCP/Network/Data/opcodes.min.json" LogicalName="DalamudMCP.opcodes.min.json" />

@@ -15,10 +15,6 @@ internal static class NativePacketReader
     internal const string SendLayout = "zone_send_call_header32";
     internal const string ReceiveLayout = "zone_received_ipc_header16";
 
-    internal static bool ValidateReceiveWrapper(ReadOnlySpan<byte> bytes) => bytes.Length == 19 &&
-        bytes[..12].SequenceEqual(new byte[] { 0x48, 0x8B, 0x89, 0x98, 0, 0, 0, 0x48, 0x85, 0xC9, 0x0F, 0x85 }) &&
-        bytes[16..].SequenceEqual(new byte[] { 0x32, 0xC0, 0xC3 });
-
     internal static bool Send(PacketCapture capture, ulong address)
     {
         var header = Exact(address, 32);

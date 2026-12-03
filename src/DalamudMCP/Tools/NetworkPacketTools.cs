@@ -43,7 +43,7 @@ internal sealed class NetworkPacketTools : IDisposable
             args => schemaUpdates.CheckAsync(args));
         registry.Add("network_opcode_lookup", "Look up zone opcode names",
             "Looks up the supplied FFXIVOpcodes dataset by exact region, direction and numeric opcode, or searches names. " +
-            "Default CN is tied to this capture backend's validated CN build, not UI language. " +
+            "Standalone lookup defaults to CN. Captures select their own dataset from the current world's region. " +
             "send uses ClientZoneIpcType; receive uses ServerZoneIpcType. No cross-region/direction fallback. " +
             "Labels are external table claims, not independently verified protocol semantics or client-version matches. " +
             "Returns unknowns for explicit numeric queries and all candidates for aliases. Follow nextCursor.",
@@ -61,7 +61,8 @@ internal sealed class NetworkPacketTools : IDisposable
             "Existing capture snapshots retain their original mapping; new captures use the refreshed dataset.",
             Json.Schema(), _ => opcodeCatalog.RefreshAsync(), mutating: true);
         registry.Add("network_capture_start", "Start a bounded network capture",
-            "Installs observation hooks for zone IPC for 1-120 seconds (default 10). Copies bytes before the original call. " +
+            "Installs observation hooks for zone IPC for 1-120 seconds (default 10) after validating the current native ABI. " +
+            "Pins the CN or Global opcode table from the current world's region when available. " +
             "Requires login and mutation access. Refuses an active capture; replaces a completed capture. " +
             "Stops on packet/byte limit, logout, mutation gate closure or unload. Filters are applied before payload copying. " + Coverage,
             Json.Schema(("direction", "string", "send, receive or both (default both)", false),
@@ -162,12 +163,17 @@ internal sealed class NetworkPacketTools : IDisposable
     private object Start(JObject args)
     {
         RequireMutation();
-        var next = new PacketCapture(PacketAnalysis.Direction(args), PacketAnalysis.Opcodes(args),
-            PacketAnalysis.Int(args, "durationSeconds", 10, 1, 120), PacketAnalysis.Int(args, "maxPackets", 1000, 1, 4096),
-            PacketAnalysis.Int(args, "maxBytesPerPacket", 512, 32, 4096), opcodeCatalog.Snapshot().ForRegion("CN"));
+        var direction = PacketAnalysis.Direction(args);
+        var opcodes = PacketAnalysis.Opcodes(args);
+        var duration = PacketAnalysis.Int(args, "durationSeconds", 10, 1, 120);
+        var maxPackets = PacketAnalysis.Int(args, "maxPackets", 1000, 1, 4096);
+        var maxBytes = PacketAnalysis.Int(args, "maxBytesPerPacket", 512, 32, 4096);
         if (capture?.Active == true) throw new ToolException("A capture is active; stop it before starting another");
-        if (!svc.ClientState.IsLoggedIn || svc.ObjectTable.LocalPlayer == null)
+        if (!svc.ClientState.IsLoggedIn || svc.ObjectTable.LocalPlayer is not { } player)
             throw new ToolException("Network capture requires a logged-in local player; no hooks installed");
+        var region = OpcodeDataset.CaptureRegion(player.CurrentWorld.ValueNullable?.DataCenter.ValueNullable?.Region.RowId);
+        var mapping = region == null ? null : opcodeCatalog.Snapshot().ForRegion(region);
+        var next = new PacketCapture(direction, opcodes, duration, maxPackets, maxBytes, mapping);
         source.Stop();
         // A failed start preserves the old retained session.
         try { source.Start(next); }

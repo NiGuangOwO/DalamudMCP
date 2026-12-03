@@ -72,6 +72,14 @@ internal sealed class OpcodeDataset
     }
 
     internal OpcodeMapping ForRegion(string region) => new(this, region);
+
+    // WorldDCGroupType.Region groups JP, NA, EU and Oceania into one opcode dataset.
+    internal static string? CaptureRegion(uint? worldRegion) => worldRegion switch
+    {
+        >= 1 and <= 4 => "Global",
+        5 => "CN",
+        _ => null,
+    };
     internal JObject Summary() => new()
     {
         ["source"] = SourceUrl, ["sha256"] = Sha256, ["origin"] = Origin, ["loadedAt"] = LoadedAt,

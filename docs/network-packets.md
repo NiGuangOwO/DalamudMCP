@@ -41,9 +41,9 @@ This example is a layout declaration, not a confirmed protocol. No header is ski
 
 The send and receive records intentionally have different header layouts. Send storage contains an internal call header; receive storage starts at the IPC header. All byte offsets in read/decode/compare are relative to the stored layout. Received bytes are observed before downstream dispatch; this is not a reconstructed wire stream.
 
-首版限定：游戏 PE 时间戳 `0x6AC3DCC1`、SizeOfImage `0x03811000`；SDK FFXIVClientStructs MVID `3eb275ee-6770-44ea-96e5-3e2bdd9e29c4`。SDK 提供发送入口，接收出队包装器还核对已检查的 RVA、机器码和尾跳目标。SDK 存在原始模块搜索副本时，从副本核对机器码，以免把其他 hook 改写的 live 入口误判为新 ABI；hook 链交由 SDK 管理，不自行跟随或改写别人的跳板。不同版本或无法确认的入口会拒绝安装。新游戏/SDK 版本必须重新验证 ABI。原生依据见[ABI evidence](../research/network-packets-2026-11-01/abi-evidence.md)。
+从 1.0.0.63 起，使用当前 SDK 解析 `ZoneClient.SendPacket`，从它前面的包装器定位接收出队入口。安装前检查两个包装器、相对跳转目标、包布局相关指令和可执行内存。校验使用 SDK 原始搜索副本（如可用），hook 链交由 SDK 管理。地址随客户端解析，PE 指纹和 SDK MVID 不参与兼容性判定。入口未解析或 ABI 校验失败时，会拒绝安装并在 `hooks.unavailableReason` 报告原因。包布局的原始依据见 [ABI evidence](../research/network-packets-2026-11-01/abi-evidence.md)。
 
-The first implementation is deliberately restricted to the inspected CN PE fingerprint and SDK MVID above. Original code is validated from the SDK search copy when available; live entries may already contain hooks. The SDK manages chaining; this implementation does not follow or rewrite another hook's trampoline. Unsupported or unrecognized builds refuse capture. A client/SDK update requires ABI revalidation.
+Starting in 1.0.0.63, the current SDK resolves `ZoneClient.SendPacket`; the preceding wrapper identifies the receive dequeue entry. Before installing hooks, the plugin checks both wrappers, relative branch targets, packet-layout instructions and executable memory. Validation uses the original SDK search copy when available, and the SDK manages hook chaining. Addresses are resolved per client. PE fingerprints and SDK MVIDs do not gate capture. Unresolved entry points and ABI mismatches refuse capture and report the reason in `hooks.unavailableReason`.
 
 ## 上限与验证 / Limits and validation
 
@@ -58,7 +58,7 @@ Capture lasts 1–120 seconds, holds at most 4096 packets / 8 MiB, and copies at
 
 数据源固定为用户指定的 [FFXIVOpcodes JSON](https://cdn.jsdelivr.net/gh/karashiiro/FFXIVOpcodes@latest/opcodes.min.json)。发布时内置快照，先使用内置快照并在后台读取最后可用缓存；默认每次插件加载后再后台联网检查一次 JSON，变更权限开启时校验后更新映射与缓存，关闭时仅检查并报告差异。可显式调用 `network_opcode_refresh {}` 下载最新数据，最多 10 秒、1 MiB，下载和缓存读写均不占用游戏线程。刷新需要变更权限；无 URL/路径参数，不上传游戏数据。网络、格式或写盘失败会保留之前可用的映射，错误可在 `network_capture_status.opcodeCatalog` 查看。
 
-按 **region + direction + opcode** 查找。当前捕获后端仅支持已检查的国服构建，因此捕获固定使用 CN，依据不是 UI 语言。发送用 `ClientZoneIpcType`，接收用 `ServerZoneIpcType`；不会跨方向、跨地区猜测。内置快照 CN 版本为 `7.57`（发送 12 个、接收 170 个 opcode）。例如 CN 的 872：发送 `ClientTrigger`，接收 `FreeCompanyDialog`；接收 408 为 `ActorControl`。
+按 **region + direction + opcode** 查找。捕获按当前世界的数据中心地区选表，国服使用 CN，日服、北美、欧洲和大洋洲使用 Global。地区无法识别时仍可抓取原始数字 opcode。发送用 `ClientZoneIpcType`，接收用 `ServerZoneIpcType`。例如内置 `7.57` 快照中，CN 的 872 发送为 `ClientTrigger`，接收为 `FreeCompanyDialog`。
 
 ```json
 {"region":"CN","direction":"receive","opcodes":[408,872,65535]}
@@ -72,7 +72,7 @@ Capture lasts 1–120 seconds, holds at most 4096 packets / 8 MiB, and copies at
 
 The fixed source is the linked FFXIVOpcodes JSON. A bundled snapshot and asynchronous last-good cache support offline use; each plugin load defaults to one background online check. Valid opcode data is applied/cached only while mutation access remains enabled; closed-gate startup checks report differences without applying them. `network_opcode_refresh` explicitly downloads at most 1 MiB within 10 seconds off the game thread, behind the mutation gate. Failures retain last-good data. There are no caller-supplied URLs/paths or uploads of game data.
 
-Lookups are scoped by region, direction and number: sends use ClientZoneIpcType, receives ServerZoneIpcType. The build-restricted CN backend pins CN mappings, independently of UI language. `network_opcode_lookup` supports explicit numbers, literal name search and bounded paging. Packet metadata carries names, ambiguity/unknown status, region and table version; capture summaries carry source/hash/origin/time. Existing captures retain their mapping after refresh. Table versions and names are external claims, not certified patch compatibility or independently verified semantics. Numeric opcodes and unknown entries remain available.
+Lookups are scoped by region, direction and number. Sends use ClientZoneIpcType and receives use ServerZoneIpcType. Captures select the table from the current world's data center region: CN for mainland China and Global for Japan, North America, Europe and Oceania. An unidentified region still supports numeric capture. `network_opcode_lookup` supports explicit numbers, literal name search and bounded paging. Packet metadata carries names, ambiguity/unknown status, region and table version. Capture summaries carry source, hash, origin and time. Each capture retains its mapping after refresh. Table versions and names remain unverified for the current patch.
 
 Snapshot SHA-256: `33030F2AF9B718BFCF012A7E7970DA287617641F26585F84B5A8289DC892F7B0`. [Live mapping verification](../research/network-opcodes-2026-11-01/live-verification.json).
 

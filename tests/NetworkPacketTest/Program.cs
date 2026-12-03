@@ -21,11 +21,12 @@ Reject(() => PacketAnalysis.Opcodes(JObject.Parse("{\"opcodes\":[65536]}")), "op
 Reject(() => PacketAnalysis.Opcodes(JObject.Parse("{\"opcodes\":[\"12\"]}")), "opcode strings rejected");
 Reject(() => PacketAnalysis.Text(JObject.Parse("{\"sessionId\":null}"), "sessionId"), "null session rejected");
 Check(PacketAnalysis.Opcodes(JObject.Parse("{\"opcodes\":[0,65535,0]}" )).SequenceEqual(new ushort[]{0,65535}), "opcode zero supported and duplicate filters collapsed");
-var wrapperCode = Convert.FromHexString("488B89980000004885C90F8590F9060032C0C3");
-Check(NativePacketReader.ValidateReceiveWrapper(wrapperCode), "inspected dequeue instruction shape accepted");
-wrapperCode[3] = 0x90;
-Check(!NativePacketReader.ValidateReceiveWrapper(wrapperCode), "different native connection offset refused");
-Check(!NativePacketReader.ValidateReceiveWrapper(wrapperCode.AsSpan(1)), "partial native function refused");
+PacketHookAbiTests.Run(Check);
+Check(Enumerable.Range(1, 4).All(region => OpcodeDataset.CaptureRegion((uint)region) == "Global"),
+    "JP, NA, EU and Oceania worlds pin the Global opcode table");
+Check(OpcodeDataset.CaptureRegion(5) == "CN", "mainland China worlds pin the CN opcode table");
+Check(OpcodeDataset.CaptureRegion(null) == null && OpcodeDataset.CaptureRegion(0) == null &&
+    OpcodeDataset.CaptureRegion(6) == null, "unknown regions capture raw opcodes without cross-region labels");
 
 using var native = new NativePages();
 var payload = native.Address + 128;
