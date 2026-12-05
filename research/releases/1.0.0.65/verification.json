@@ -1,0 +1,41 @@
+{
+  "version": "1.0.0.65",
+  "sourceCommit": "07ea8d628f527f0a3775929f18ee50e176821cb1",
+  "releaseTag": "v1.0.0.65",
+  "release": "https://github.com/NiGuangOwO/DalamudMCP/releases/tag/v1.0.0.65",
+  "distributionCommit": "ce9ad1ad4e95c48cb8107e065679c3ece622fbd9",
+  "verifiedIndex": "https://raw.githubusercontent.com/NiGuangOwO/DalamudPlugins/ce9ad1ad4e95c48cb8107e065679c3ece622fbd9/pluginmaster.json",
+  "officialPackageSha256": "01fde12a5e59027efaaf97c8cb2d550a1b7495b5a75df44a643e6a105bc0b6cd",
+  "releaseAssetsRedownloadedAndVerified": 7,
+  "validationDate": "2026-12-05",
+  "workflow": "https://github.com/NiGuangOwO/DalamudMCP/actions/runs/47489249660",
+  "workflowJobs": {
+    "plan": "success",
+    "build / build": "success",
+    "publish": "success",
+    "sync": "success"
+  },
+  "builds": {
+    "Debug": "passed",
+    "Release": "passed",
+    "localCaptureWorker": "unchanged worker from the SHA-256-verified v1.0.0.64 package",
+    "ciCaptureWorker": "built from source"
+  },
+  "tests": {
+    "DevPluginTest": "120/120",
+    "PluginLoadTest": "270/270 for local and official Release binaries",
+    "ProtocolSmokeTest": "98/98",
+    "AgentGuidanceTest": "22/22 C# and 23/23 Python",
+    "ReleasePipelineTest": "14 passed"
+  },
+  "live": {
+    "client": "CN",
+    "debugBuildMvid": "6ec37a81-ab4d-4952-8756-2032c3303f0b",
+    "debugBuildAndHealthMvidMatched": true,
+    "newDeveloperPreferencePersisted": true,
+    "disabledPreferenceRepairedAndPersisted": true,
+    "startOnBootOptOutPreservedOnDisk": true,
+    "temporaryRegistrationAndPreferencesRemoved": true,
+    "gameRestartTested": false
+  }
+}
