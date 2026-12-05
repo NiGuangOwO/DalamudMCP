@@ -19,8 +19,8 @@ internal static class ObjectTools
         registry.Add(
             "get_game_objects",
             "Get game objects",
-            "Lists objects the game has loaded around you (players, NPCs, enemies, minions, mounts, " +
-            "treasure chests, aetherytes, ...). Filter by objectKind, name substring, or maximum distance. " +
+            "Lists objects currently loaded in the game object table, including while logged out. " +
+            "Filter by objectKind or name substring. Distance fields and the optional maxDistance filter require a local player. " +
             "Set detailed=false for a compact listing.",
             Json.Schema(
                 ("objectKind", "string", "Filter to one ObjectKind, e.g. Pc, BattleNpc, EventNpc, Treasure", false),
@@ -33,8 +33,8 @@ internal static class ObjectTools
         registry.Add(
             "find_game_object",
             "Find game object",
-            "Looks up a single object by entityId, gameObjectId, or exact name. Returns the best match plus " +
-            "any alternatives that share the name.",
+            "Looks up a loaded object by entityId, gameObjectId, or exact name, including while logged out. " +
+            "Returns the best match plus any alternatives that share the name.",
             Json.Schema(
                 ("entityId", "integer", "Entity id to look up", false),
                 ("gameObjectId", "integer", "Game object id to look up", false),
@@ -91,9 +91,6 @@ internal static class ObjectTools
 
     private static object GameObjects(GameServices svc, JObject args)
     {
-        if (!svc.ClientState.IsLoggedIn)
-            return new JObject { ["available"] = false, ["reason"] = "not logged in" };
-
         var kindFilter = args["objectKind"]?.Value<string>();
         var nameFilter = args["nameContains"]?.Value<string>();
         var maxDistance = args["maxDistance"]?.Value<float?>();
@@ -109,7 +106,11 @@ internal static class ObjectTools
             kind = parsed;
         }
 
-        var player = svc.ObjectTable.LocalPlayer;
+        // Slot zero can contain a character preview outside the logged-in session.
+        var player = svc.ClientState.IsLoggedIn ? svc.ObjectTable.LocalPlayer : null;
+        if (maxDistance is not null && player is null)
+            return new JObject { ["available"] = false, ["reason"] = "local player not loaded" };
+
         var playerPos = player?.Position ?? default;
 
         var results = new JArray();
@@ -118,7 +119,9 @@ internal static class ObjectTools
 
         foreach (var obj in svc.ObjectTable)
         {
-            if (obj is null || !obj.IsValid()) continue;
+            // The table yields live slots on the framework thread. Dalamud's IsValid()
+            // checks whether the local player is loaded, even for a live preview object.
+            if (obj is null) continue;
 
             var objKind = obj.ObjectKind;
             if (kind is not null && objKind != kind) continue;
@@ -131,12 +134,8 @@ internal static class ObjectTools
                 if (name.IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
             }
 
-            float distance = 0;
-            if (maxDistance is not null && player is not null)
-            {
-                distance = Distance(playerPos, obj.Position);
-                if (distance > maxDistance.Value) continue;
-            }
+            var distance = maxDistance is null ? (float?)null : Distance(playerPos, obj.Position);
+            if (distance > maxDistance) continue;
 
             total++;
             if (results.Count >= max)
@@ -147,7 +146,7 @@ internal static class ObjectTools
 
             var entry = Conv.GameObject(svc, obj, detailed);
             if (player is not null)
-                entry["distance"] = Conv.Round(distance > 0 ? distance : Distance(playerPos, obj.Position));
+                entry["distance"] = Conv.Round(distance ?? Distance(playerPos, obj.Position));
             results.Add(entry);
         }
 
@@ -157,16 +156,13 @@ internal static class ObjectTools
             ["count"] = results.Count,
             ["totalMatching"] = total,
             ["truncated"] = truncated,
-            ["playerPosition"] = player is null ? null : Conv.Vec3(player.Position),
+            ["playerPosition"] = player is null ? null : Conv.Vec3(playerPos),
             ["objects"] = results,
         };
     }
 
     private static object FindGameObject(GameServices svc, JObject args)
     {
-        if (!svc.ClientState.IsLoggedIn)
-            return new JObject { ["available"] = false, ["reason"] = "not logged in" };
-
         var entityId = args["entityId"]?.Value<uint?>();
         var gameObjectId = args["gameObjectId"]?.Value<ulong?>();
         var name = args["name"]?.Value<string>();
@@ -193,7 +189,7 @@ internal static class ObjectTools
         var matches = new JArray();
         foreach (var obj in svc.ObjectTable)
         {
-            if (obj is null || !obj.IsValid()) continue;
+            if (obj is null) continue;
             if (!string.Equals(Conv.Str(obj.Name), name, StringComparison.OrdinalIgnoreCase)) continue;
             matches.Add(Conv.GameObject(svc, obj));
         }

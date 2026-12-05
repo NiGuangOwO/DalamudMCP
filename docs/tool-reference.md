@@ -58,8 +58,8 @@ Native click parameter discovery preserves exact registered zero and rejects con
 
 | Tool | Description | Notable parameters |
 | --- | --- | --- |
-| `get_game_objects` | Objects loaded around the local player: players, NPCs, enemies, minions, mounts, treasure, aetherytes. | `objectKind`, `nameContains`, `maxDistance`, `detailed` (default true), `max` (default 200) |
-| `find_game_object` | One object by id or exact name, plus alternatives sharing the name. | `entityId`, `gameObjectId`, `name` |
+| `get_game_objects` | Objects currently in the object table, including while logged out. Distance fields and `maxDistance` require a local player. | `objectKind`, `nameContains`, `maxDistance`, `detailed` (default true), `max` (default 200) |
+| `find_game_object` | Looks up a loaded object by ID or exact name, including while logged out. Returns alternatives sharing the name. | `entityId`, `gameObjectId`, `name` |
 | `get_party` | Local party or active cross-realm groups, with source, completeness and group/slot indices. Remote combat fields stay unknown without a live local object. Same-world alliance groups and replay rosters are not inferred. | `scope`: `auto` (default), `local`, `crossRealm` |
 | `get_targets` | Current, focus, soft, mouseover, mouseover-nameplate, previous and GPose targets. | none |
 | `get_fates` | Active FATEs with level range, progress, time remaining and position. | `fateId` |

@@ -58,8 +58,8 @@ Image 节点快照提供受保护的图集分片、UV 和资源类型信息，�
 
 | 工具 | 描述 | 关键参数 |
 | --- | --- | --- |
-| `get_game_objects` | 查询本地玩家周围已加载的对象，包括玩家、NPC、敌人、宠物、坐骑、宝箱和以太之光。 | `objectKind`、`nameContains`、`maxDistance`、`detailed`（默认 true）、`max`（默认 200） |
-| `find_game_object` | 按 ID 或精确名称查询对象，同时返回同名候选项。 | `entityId`、`gameObjectId`、`name` |
+| `get_game_objects` | 查询当前对象表中的对象，未登录时也可用。距离字段和 `maxDistance` 需要本地玩家。 | `objectKind`、`nameContains`、`maxDistance`、`detailed`（默认 true）、`max`（默认 200） |
+| `find_game_object` | 按 ID 或精确名称查询已加载的对象，未登录时也可用。同时返回同名候选项。 | `entityId`、`gameObjectId`、`name` |
 | `get_party` | 本地小队或当前跨服分组，返回来源、完整性与组/槽位编号；缺少本地对象的远端成员战斗字段保持未知。不推测同服联军的其他分组或回放队伍。 | `scope`：`auto`（默认）、`local`、`crossRealm` |
 | `get_targets` | 当前、焦点、软、鼠标悬停、鼠标悬停名牌、上一个与 GPose 目标。 | 无 |
 | `get_fates` | 活跃 FATE 及其等级范围、进度、剩余时间与位置。 | `fateId` |

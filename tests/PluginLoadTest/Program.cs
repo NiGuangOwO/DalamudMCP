@@ -240,6 +240,24 @@ internal static class Program
         var uiOpenRequests = 0;
         object? CountUiOpen() { uiOpenRequests++; return null; }
 
+        var gameObjectType = dalamud.GetType("Dalamud.Game.ClientState.Objects.Types.IGameObject", true)!;
+        var seStringType = dalamud.GetType("Dalamud.Game.Text.SeStringHandling.SeString", true)!;
+        var previewName = seStringType.GetMethod("op_Implicit", new[] { typeof(string) })!
+            .Invoke(null, new object[] { "Character Preview" });
+        const uint previewEntityId = 123;
+        const ulong previewObjectId = 4294967419;
+        var preview = Proxy(gameObjectType, (m, _) => m.Name switch
+        {
+            "get_Name" => previewName,
+            "get_ObjectKind" => Enum.Parse(m.ReturnType, "Pc"),
+            "get_EntityId" => previewEntityId,
+            "get_GameObjectId" => previewObjectId,
+            _ => Default(m.ReturnType), // Dalamud IsValid() returns false when the player is unloaded.
+        });
+        var objectSlots = Array.CreateInstance(gameObjectType, 1);
+        objectSlots.SetValue(preview, 0);
+        var enumerateObjects = typeof(IEnumerable<>).MakeGenericType(gameObjectType).GetMethod("GetEnumerator")!;
+
         object? Handler(MethodInfo method, object?[]? args)
         {
             var name = method.Name;
@@ -303,6 +321,15 @@ internal static class Program
 
                 case "RunOnFrameworkThread":
                     return RunInline(method, args);
+
+                case "GetEnumerator" when method == enumerateObjects:
+                    return enumerateObjects.Invoke(objectSlots, null);
+
+                case "SearchByEntityId":
+                    return Equals(args?[0], previewEntityId) ? preview : null;
+
+                case "SearchById":
+                    return Equals(args?[0], previewObjectId) ? preview : null;
 
                 case "get_Commands":
                     var runtimeCommands = (IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(
@@ -563,6 +590,41 @@ internal static class Program
                     name="get_tribal_quest_state",arguments=new {} } })).ConfigureAwait(false);
             Check("tribal state refuses logged-out clients before native access", UnwrapToolResult(tribalOffline).IsError);
             Set(config, "AllowMutatingTools", false);
+
+            async Task<JsonDocument> ReadObjects(string name, object arguments)
+            {
+                var reply = UnwrapToolResult(await CallAsync(http, baseUrl, sessionId,
+                    JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 349, method = "tools/call", @params = new { name, arguments } }))
+                    .ConfigureAwait(false));
+                Check(name + " returns a normal MCP result while logged out", !reply.IsError, reply.Payload ?? "");
+                return JsonDocument.Parse(reply.Payload ?? "{}");
+            }
+
+            using (var listedObjects = await ReadObjects("get_game_objects", new { objectKind = "Pc", nameContains = "preview" }))
+            {
+                var result = listedObjects.RootElement;
+                Check("logged-out listing includes the preview without a player position or distance",
+                    result.TryGetProperty("objects", out var objects) && objects.GetArrayLength() == 1 &&
+                    result.GetProperty("available").GetBoolean() &&
+                    result.GetProperty("playerPosition").ValueKind == JsonValueKind.Null &&
+                    !objects[0].TryGetProperty("distance", out _));
+            }
+            using (var empty = await ReadObjects("get_game_objects", new { objectKind = "Treasure" }))
+                Check("logged-out listing reports an empty result when no live slots match",
+                    empty.RootElement.TryGetProperty("count", out var count) && count.GetInt32() == 0);
+            using (var distance = await ReadObjects("get_game_objects", new { maxDistance = 20 }))
+                Check("a distance filter still requires a local player",
+                    !distance.RootElement.GetProperty("available").GetBoolean() &&
+                    distance.RootElement.GetProperty("reason").GetString() == "local player not loaded");
+
+            foreach (var arguments in new object[] { new { name = "character preview" }, new { entityId = previewEntityId }, new { gameObjectId = previewObjectId } })
+            {
+                using var lookup = await ReadObjects("find_game_object", arguments);
+                Check("logged-out lookup finds the live preview",
+                    lookup.RootElement.TryGetProperty("found", out var found) && found.GetBoolean() &&
+                    lookup.RootElement.GetProperty("object").GetProperty("gameObjectId").GetUInt64() == previewObjectId);
+            }
+
             foreach (var runtimeName in new[] { "object_access", "ffcs_call", "mem_write", "mem_scan", "observe", "input", "interact_with_npc", "click_addon_button_and_wait" })
             {
                 var denied = await CallAsync(http, baseUrl, sessionId,
