@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Conditions;
@@ -28,6 +30,10 @@ internal static class MoveWorkflow
         var schema = Json.SchemaWithEnum("mode", ["prefer_flight", "flight", "walk"],
             "Prefer a mount and flight on outdoor trips (default), require flight, or use a ground route", false,
             ("expectedTerritoryId", "integer", "Stay in this current territory; stops at a zone transition", true),
+            ("expectedContentId", "string", "Optional exact decimal character content ID", false),
+            ("expectedInstance", "integer", "Optional exact territory instance, including zero", false),
+            ("expectedWorldId", "integer", "Optional exact current world row ID", false),
+            ("expectedPartyContentIds", "array", "Optional other character IDs that must remain in the client's local party roster", false),
             ("position", "object", "World position; supply this or the exact live NPC identity", false),
             ("gameObjectId", "string", "Exact targetable EventNpc id, decimal or hexadecimal", false),
             ("expectedBaseId", "integer", "Required with gameObjectId; NPC base ID observed in this territory", false),
@@ -37,6 +43,7 @@ internal static class MoveWorkflow
             ("dryRun", "boolean", "Read guards and distance without issuing mount, dismount or movement", false));
         schema["properties"]!["position"] = Json.Schema(("x", "number", "World X", true),
             ("y", "number", "World Y (height)", true), ("z", "number", "World Z", true));
+        schema["properties"]!["expectedPartyContentIds"]!["items"] = new JObject { ["type"] = "string" };
         registry.AddAsync("move_and_wait", "Travel and verify arrival",
             "One bounded vnavmesh route to a world point or an exact EventNpc. " +
             "Prefers Mount Roulette and flight for longer trips where the client permits it; prefer_flight may use ground movement. " +
@@ -53,7 +60,8 @@ internal static class MoveWorkflow
     }
 
     internal sealed record Request(uint Territory, Vector3? Position, ulong? Npc, uint? BaseId,
-        string Mode, float Radius, bool DismountOnArrival, int Timeout, bool DryRun)
+        string Mode, float Radius, bool DismountOnArrival, int Timeout, bool DryRun,
+        ulong? ExpectedContentId = null, uint? ExpectedInstance = null, uint? ExpectedWorldId = null, ulong[]? ExpectedPartyContentIds = null)
     {
         public static Request Parse(JObject args)
         {
@@ -81,11 +89,33 @@ internal static class MoveWorkflow
                 throw new ToolException("mode must be prefer_flight, flight, or walk");
             var maxRadius = npc is null ? 15f : NpcReach;
             var radius = args["arrivalRadius"] is null ? Math.Min(maxRadius, 3f) : Number(args, "arrivalRadius", 0.5f, maxRadius);
+            var contentId = args["expectedContentId"] is { } idToken ? ParseContentId(idToken) : (ulong?)null;
+            ulong[]? party = null;
+            if (args["expectedPartyContentIds"] is { } partyToken)
+            {
+                if (partyToken is not JArray { Count: >= 1 and <= 7 } ids)
+                    throw new ToolException("expectedPartyContentIds requires one to seven other party member IDs");
+                party = ids.Select(ParseContentId).ToArray();
+                if (party.Contains(contentId ?? 0) || party.Distinct().Count() != party.Length)
+                    throw new ToolException("expectedPartyContentIds must contain distinct other party member IDs");
+            }
             return new((uint)territory, position, npc, baseId, mode, radius,
                 CheckboxTools.StrictBoolean(args, "dismountOnArrival", npc is not null),
                 MapTools.Integer(args, "timeoutMs", 30000, 1000, 45000),
-                CheckboxTools.StrictBoolean(args, "dryRun", false));
+                CheckboxTools.StrictBoolean(args, "dryRun", false), contentId,
+                OptionalUInt(args, "expectedInstance", 0), OptionalUInt(args, "expectedWorldId", 1), party);
         }
+    }
+
+    private static ulong ParseContentId(JToken token) => token.Type == JTokenType.String &&
+        ulong.TryParse(token.Value<string>(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id != 0
+        ? id : throw new ToolException("expected a nonzero decimal character content ID string");
+
+    private static uint? OptionalUInt(JObject args, string key, uint min)
+    {
+        if (args[key] is not { } token) return null;
+        if (token.Type == JTokenType.Integer && uint.TryParse(token.ToString(), out var value) && value >= min) return value;
+        throw new ToolException($"{key} must be an integer from {min} to {uint.MaxValue}");
     }
 
     private static float Number(JObject args, string key, float min, float max)
@@ -126,8 +156,8 @@ internal static class MoveWorkflow
         private readonly JObject result = new() { ["status"] = "stopped", ["outcomeVerified"] = false,
             ["mountAttempted"] = false, ["pathStarted"] = false, ["flightObserved"] = false,
             ["dismountAttempted"] = false };
-        private ulong? contentId;
-        private uint? instance;
+        private ulong? contentId = request.ExpectedContentId;
+        private uint? instance = request.ExpectedInstance;
         private Vector3? targetAtStart;
         private OwnedNavPath? route;
         private string stage = "preflight";
@@ -406,8 +436,11 @@ internal static class MoveWorkflow
                 svc.Condition[ConditionFlag.BetweenAreas51] || !svc.PlayerState.IsLoaded || svc.PlayerState.ContentId == 0 ||
                 svc.ObjectTable.LocalPlayer is not { IsDead: false } player ||
                 (contentId is not null && contentId != svc.PlayerState.ContentId) ||
-                (instance is not null && instance != svc.ClientState.Instance))
+                (instance is not null && instance != svc.ClientState.Instance) ||
+                (request.ExpectedWorldId is { } world && svc.PlayerState.CurrentWorld.RowId != world))
                 throw new ToolException("the player, territory or instance is no longer ready for travel");
+            if (request.ExpectedPartyContentIds is { } party && !party.All(InLocalParty))
+                throw new ToolException("a required character is no longer in the local party roster");
             contentId ??= svc.PlayerState.ContentId;
             instance ??= svc.ClientState.Instance;
             var condition = svc.Condition;
@@ -431,6 +464,13 @@ internal static class MoveWorkflow
             result["mounted"] = at.Mounted;
             if (at.InFlight) result["flightObserved"] = true;
             return at;
+        }
+
+        private bool InLocalParty(ulong contentId)
+        {
+            for (var i = 0; i < svc.PartyList.Length; i++)
+                if (svc.PartyList[i]?.ContentId == contentId) return true;
+            return false;
         }
 
         private IGameObject ReadNpc()

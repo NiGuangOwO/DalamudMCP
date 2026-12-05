@@ -21,6 +21,7 @@ Open **DalamudMCP** settings with `/dalamudmcp` or the Plugin Installer's config
 | `Language` | `auto` | UI and command-feedback language. Supports automatic selection, English and Simplified Chinese. Changes apply immediately. |
 
 Port and framework-timeout changes require a listener restart using `Restart listener`.
+If the configured port is occupied, the listener uses a free OS-assigned loopback port. See [local client cooperation](local-cooperation.md) for actual addresses and discovery.
 Other settings apply immediately. Edits are saved when the edited control loses focus;
 `Save now` provides an explicit save action. The window also provides listener controls and `Open config folder`.
 

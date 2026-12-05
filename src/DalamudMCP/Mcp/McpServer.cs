@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
@@ -59,6 +60,7 @@ public sealed class McpServer : IDisposable
 
     public bool IsRunning => http.IsRunning;
     public int Port { get; private set; }
+    internal Guid LocalInstanceId { get; private set; }
 
     /// <summary>Supplies the auth token required on requests, or null when auth is disabled.</summary>
     public Func<string?> TokenProvider { get; set; } = () => null;
@@ -74,12 +76,17 @@ public sealed class McpServer : IDisposable
     /// </summary>
     public Func<bool> LogRequests { get; set; } = () => false;
 
-    public void Start(int port)
+    public void Start(int port, bool useAvailablePortOnConflict = false)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         Stop();
         registry.RefreshCatalog();
-        http.Start(port);
+        LocalInstanceId = Guid.NewGuid();
+        try { http.Start(port); }
+        catch (SocketException ex) when (useAvailablePortOnConflict && ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+        {
+            http.Start(0);
+        }
         Port = http.Port;
         lock (sessionLock) notificationsEnabled = true;
         registry.CatalogChanged += OnCatalogChanged;
@@ -166,6 +173,8 @@ public sealed class McpServer : IDisposable
                 {
                     server = ServerName,
                     version = ServerVersion,
+                    localInstanceId = LocalInstanceId.ToString("N"),
+                    authRequired = !string.IsNullOrEmpty(TokenProvider()),
                     transport = new
                     {
                         streamableHttp = "/mcp",
@@ -701,6 +710,7 @@ public sealed class McpServer : IDisposable
                         ["version"] = ServerVersion,
                         ["title"] = "DalamudMCP",
                     },
+                    ["_meta"] = new JObject { ["dalamud-mcp/localInstanceId"] = LocalInstanceId.ToString("N") },
                     ["instructions"] =
                         GuidanceInstructions + "Use DalamudMCP proactively for Dalamud/FFXIV plugin runtime investigation, native addon UI " +
                         "nodes/callbacks, IPC and in-game validation. If installed, use the dalamud-development skill " +
@@ -726,7 +736,10 @@ public sealed class McpServer : IDisposable
                         "Use get_armoury_inventory for live armoury capacity. move_inventory_item_to_armoury requires an observed physical source slot " +
                         "and quality-encoded expectedItemId; live moves use the native inventory context menu. Dry-run first, submit one item and require confirmed readback before the next. " +
                         "Mutating tools are hidden/refused when AllowMutatingTools is off; follow the user's scope and " +
-                        "input restrictions. Tool catalogs support notifications/tools/list_changed; clients must invalidate " +
+                        "input restrictions. Use list_local_clients to verify same-user game processes and their characters. " +
+                        "For an authorized group movement, dry-run move_local_clients_and_wait with exact listener and character IDs, " +
+                        "then require the recorded arrival of every participant. Do not replay a move with an ambiguous result. " +
+                        "Tool catalogs support notifications/tools/list_changed; clients must invalidate " +
                         "cached catalogs and refresh every tools/list page. HTTP clients need the GET /mcp SSE channel; " +
                         "stdio notification delivery requires an updated bridge. A server notification cannot force client discovery. " +
                         "Locate entities with get_game_objects/find_game_object and native windows " +

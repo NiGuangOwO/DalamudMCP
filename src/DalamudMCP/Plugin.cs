@@ -65,6 +65,7 @@ public sealed class Plugin : IDalamudPlugin
     // Recreated whenever the listener restarts so a changed port or framework timeout
     // takes effect without a plugin reload.
     private GameThread? gameThread;
+    private LocalClientRegistration? localRegistration;
     private McpServer? server;
 
     public Plugin(
@@ -172,6 +173,7 @@ public sealed class Plugin : IDalamudPlugin
         MovementTools.Register(registry, services);
         NavTools.Register(registry, services);
         MoveWorkflow.Register(registry, services, inputLifetime.Token);
+        LocalCooperation.Register(registry, () => Config.AuthToken, inputLifetime.Token);
         NpcInteractionTools.Register(registry, services, inputLifetime.Token);
         ChatTools.Register(registry, services);
         QuestTools.Register(registry, services);
@@ -226,7 +228,7 @@ public sealed class Plugin : IDalamudPlugin
     public int ToolCount => registry.Count;
 
     /// <summary>Endpoint an MCP client should connect to.</summary>
-    public string Endpoint => $"http://127.0.0.1:{Config.Port}/mcp";
+    public string Endpoint => $"http://127.0.0.1:{(IsRunning ? server!.Port : Config.Port)}/mcp";
 
     public void SaveConfig()
     {
@@ -258,7 +260,13 @@ public sealed class Plugin : IDalamudPlugin
                 GuidanceInstructions = AgentGuidance.Bundled.BootstrapInstructions,
             };
 
-            server.Start(Config.Port);
+            server.Start(Config.Port, useAvailablePortOnConflict: true);
+
+            try { localRegistration = LocalClientRegistration.Publish(server.Port, server.LocalInstanceId); }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            {
+                LogError($"could not publish local MCP instance: {ex.GetType().Name}: {ex.Message}");
+            }
 
             // Side channels live with the listener: the event collector records nothing
             // and the push channel is unreachable while the server is down. Each is
@@ -297,6 +305,8 @@ public sealed class Plugin : IDalamudPlugin
             LogError($"failed to start MCP server on port {Config.Port}: {ex.GetType().Name}: {ex.Message}");
             toastGui.ShowError(Localization.T("toast.bindFailed", Config.Port));
 
+            localRegistration?.Dispose();
+            localRegistration = null;
             server?.Dispose();
             server = null;
             gameThread?.Dispose();
@@ -306,6 +316,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public void StopServer()
     {
+        localRegistration?.Dispose();
+        localRegistration = null;
         if (server is not null)
         {
             try

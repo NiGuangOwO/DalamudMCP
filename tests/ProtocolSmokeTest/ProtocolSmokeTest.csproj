@@ -20,6 +20,9 @@
     <Compile Include="..\..\src\DalamudMCP\Mcp\MiniHttp.cs" Link="Mcp\MiniHttp.cs" />
     <Compile Include="..\..\src\DalamudMCP\Mcp\ToolRegistry.cs" Link="Mcp\ToolRegistry.cs" />
     <Compile Include="..\..\src\DalamudMCP\Mcp\McpServer.cs" Link="Mcp\McpServer.cs" />
+    <Compile Include="..\..\src\DalamudMCP\Mcp\LocalClientRegistration.cs" Link="Mcp\LocalClientRegistration.cs" />
+    <Compile Include="..\..\src\DalamudMCP\Mcp\LocalMcpPeer.cs" Link="Mcp\LocalMcpPeer.cs" />
+    <Compile Include="..\..\src\DalamudMCP\Mcp\LocalCooperation.cs" Link="Mcp\LocalCooperation.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -26,8 +26,10 @@ public static class Program
     private static int failures;
     private static int checks;
 
-    public static async Task<int> Main()
+    public static async Task<int> Main(string[] args)
     {
+        if (args is ["--local-cooperation-peer", var port, var directory])
+            return await LocalCooperationChecks.RunPeer(int.Parse(port), directory);
         // A fake game thread: runs the handler inline. The real one marshals onto the game's
         // framework thread, which is irrelevant to protocol correctness.
         var registry = new ToolRegistry { AllowMutating = () => false };
@@ -448,6 +450,7 @@ public static class Program
         Check("24 concurrent calls all return their own result", parallelOk);
 
         await ToolListChangeChecks.RunAsync((label, ok) => Check(label, ok));
+        await LocalCooperationChecks.RunAsync((label, ok) => Check(label, ok));
 
         // ------------------------------------------------------ stop/start
         // This host does NOT report dead loopback ports consistently: the control

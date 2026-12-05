@@ -222,7 +222,12 @@ public sealed class MiniHttpServer : IDisposable
 
         var l = new TcpListener(IPAddress.Loopback, port);
         l.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
-        l.Start(64);
+        try { l.Start(64); }
+        catch
+        {
+            l.Stop();
+            throw;
+        }
         listener = l;
         Port = ((IPEndPoint)l.LocalEndpoint).Port;
         var owner = l;
