@@ -1,0 +1,45 @@
+{
+  "version": "1.0.0.66",
+  "sourceCommit": "3cc022d18ee491fdcda24455fa77fa3743aeb892",
+  "releaseTag": "v1.0.0.66",
+  "release": "https://github.com/NiGuangOwO/DalamudMCP/releases/tag/v1.0.0.66",
+  "distributionCommit": "182a4cb44d83c0013a7dacbda02f86cd564b5854",
+  "verifiedIndex": "https://raw.githubusercontent.com/NiGuangOwO/DalamudPlugins/182a4cb44d83c0013a7dacbda02f86cd564b5854/pluginmaster.json",
+  "officialPackageSha256": "c7cf3917c2a4c241246e8f2c8181f00965b9f18532ff895e87be22967b722e93",
+  "releaseAssetsRedownloadedAndVerified": 7,
+  "validationDate": "2026-12-05",
+  "workflow": "https://github.com/NiGuangOwO/DalamudMCP/actions/runs/47510579254",
+  "workflowJobs": {
+    "plan": "success",
+    "build / build": "success",
+    "publish": "success",
+    "sync": "success"
+  },
+  "builds": {
+    "Debug": "passed",
+    "Release": "passed",
+    "localCaptureWorker": "reused existing worker after checking its SHA-256 and confirming no worker source changes",
+    "ciCaptureWorker": "built from source"
+  },
+  "tests": {
+    "PluginLoadTest": "282/282",
+    "ProtocolSmokeTest": "98/98",
+    "ReleasePipelineTest": "14 passed"
+  },
+  "live": {
+    "client": "CN",
+    "debugBuildMvid": "65b6f465-3572-4c9b-b36e-1b05a39732cb",
+    "debugBuildAndHealthMvidMatched": true,
+    "loggedOutObjectLookupVerified": true,
+    "distanceFilterUnavailableWithoutLocalPlayer": true,
+    "loggedOutDutyRecorderPlayback": {
+      "conditionVerified": true,
+      "objectListingVerified": true,
+      "lookupByGameObjectIdEntityIdAndNameVerified": true,
+      "liveHpChangesObserved": true,
+      "replayAddonTextReadable": true,
+      "structuredTargetsPartyAndCombatSnapshotsUnavailable": true,
+      "combatRecorderStarted": false
+    }
+  }
+}
