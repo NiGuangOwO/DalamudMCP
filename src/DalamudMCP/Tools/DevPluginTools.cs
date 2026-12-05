@@ -35,7 +35,7 @@ internal static partial class DevPluginTools
                 ("buildWaitMs", "integer", "Read-only wait, 1000-30000ms (default 15000).", false)),
             args => Wait(svc, args));
         registry.AddAsync("load_dev_plugin", "Register and load a local development plugin",
-            "Registers/loads a local DLL and verifies its running MVID for 750ms. Prefer get_dev_plugin_state then wait_for_dev_plugin when auto-reload is enabled. Existing auto-reload settings are preserved unless autoReload is explicitly provided; new registrations default to true. An auto-reloading plugin already loaded or transitioning is awaited without scan/save/LoadAsync. Does not force reload a loaded obsolete build. A same-name repository plugin must first be disabled with disable_repository_plugin and verified unloaded; its installation is preserved. Conflicting developer paths and loading the MCP host itself are refused.",
+            "Registers/loads a local DLL, verifies its running MVID for 750ms and saves its enabled preference in Dalamud's plugin profiles. The startup switch is preserved. Prefer get_dev_plugin_state then wait_for_dev_plugin when auto-reload is enabled and only build verification is needed. Existing auto-reload settings are preserved unless autoReload is explicitly provided; new registrations default to true. An auto-reloading plugin already loaded or transitioning is awaited without scan/LoadAsync. Does not force reload a loaded obsolete build. A same-name repository plugin must first be disabled with disable_repository_plugin and verified unloaded; its installation is preserved. Conflicting developer paths and loading the MCP host itself are refused.",
             Json.Schema(
                 ("filePath", "string", "Absolute path to a local plugin DLL with a sibling JSON manifest.", true),
                 ("autoReload", "boolean", "Explicitly change auto-reload; omitted preserves existing settings, new registrations default true.", false),
@@ -207,7 +207,7 @@ internal static partial class DevPluginTools
     }
 
     internal static async Task<object?> Load(GameServices svc, JObject args,
-        Func<object>? getManager = null, Func<object>? getConfiguration = null)
+        Func<object>? getManager = null, Func<object>? getConfiguration = null, Func<object>? getProfiles = null)
     {
         var path = DllPath(args);
         if (!File.Exists(path)) throw new ToolException("plugin DLL does not exist");
@@ -311,11 +311,86 @@ internal static partial class DevPluginTools
                     () => { if (!svc.Config.AllowMutatingTools) throw new ToolException("mutating tools disabled while waiting for plugin build"); });
                 if (!result.Value<bool>("buildVerified"))
                     throw new ToolException($"matching plugin build did not become ready: {result.ToString(Newtonsoft.Json.Formatting.None)}; check auto-reload and Dalamud logs");
+                await EnableDevelopmentProfile(svc, manager, path, name, expectedBuild, getProfiles);
+                result["enabledInProfile"] = true;
                 return result;
             }
         }
         catch (TargetInvocationException ex) { throw new ToolException($"developer plugin operation failed: {ex.InnerException?.Message ?? ex.Message}"); }
         finally { Gate.Release(); }
+    }
+
+    private static async Task EnableDevelopmentProfile(GameServices svc, object manager, string path, string name,
+        Guid expectedBuild, Func<object>? getProfiles)
+    {
+        object? instance = null;
+        Guid id = default;
+        object profiles = null!;
+        object profile = null!;
+        var save = await svc.Framework.RunOnFrameworkThread<Task>(() =>
+        {
+            var target = VerifiedTarget();
+            instance = target;
+            id = (Guid)Property(target, "EffectiveWorkingPluginId")!;
+            profiles = getProfiles?.Invoke() ?? Service(typeof(IDalamudPluginInterface).Assembly,
+                "Dalamud.Plugin.Internal.Profiles.ProfileManager");
+            var declaring = ProfileItems(profiles, "Profiles").Where(p => SavedPreference(p).HasValue).ToArray();
+            var enabled = declaring.FirstOrDefault(p => SavedPreference(p) is true);
+            if (enabled is not null)
+            {
+                profile = enabled;
+                return Task.CompletedTask;
+            }
+            if (declaring.Length > 1)
+                throw new ToolException("multiple profiles declare this developer plugin; enable it in the intended Dalamud profile");
+            if (Property(profiles, "IsBusy") is not false)
+                throw new ToolException("Dalamud profiles are busy; inspect state before retrying");
+            profile = declaring.SingleOrDefault() ?? Property(profiles, "DefaultProfile")
+                ?? throw new ToolException("default Dalamud profile unavailable");
+            var add = Method(profile, "AddOrUpdateAsync", 4);
+            if (add.ReturnType != typeof(Task) || !add.GetParameters().Select(p => p.ParameterType)
+                    .SequenceEqual(new[] { typeof(Guid), typeof(string), typeof(bool), typeof(bool) }))
+                throw new ToolException("unsupported Dalamud profile update contract");
+            // Save the preference for this identity without applying all profiles to other plugins.
+            return (Task)add.Invoke(profile, new object[] { id, name, true, false })!;
+        });
+        await save;
+        await svc.Framework.RunOnFrameworkThread(() =>
+        {
+            if (!ReferenceEquals(VerifiedTarget(), instance) || !ProfileItems(profiles, "Profiles").Contains(profile) ||
+                SavedPreference(profile) is not true)
+                throw new ToolException("developer profile enable did not verify; inspect the loaded plugin and its profile");
+        });
+
+        object VerifiedTarget()
+        {
+            MutationGuard(svc);
+            CheckLoadConflicts(manager, path, name);
+            var state = Snapshot(manager, path);
+            if (state.Instance is null || !state.IsLoaded || state.State != "Loaded" || state.LoadedMvid != expectedBuild ||
+                !string.Equals(state.InternalName, name, StringComparison.OrdinalIgnoreCase) ||
+                Property(state.Instance, "EffectiveWorkingPluginId") is not Guid workingId || workingId == Guid.Empty ||
+                (id != Guid.Empty && workingId != id))
+                throw new ToolException("verified developer build or profile identity changed before saving its enabled preference");
+            return state.Instance;
+        }
+
+        bool? SavedPreference(object entryProfile)
+        {
+            // WantsPlugin includes temporary overrides, which can disappear at the next startup.
+            var entry = ProfileItems(entryProfile, "Plugins").SingleOrDefault(p => Equals(Property(p, "WorkingPluginId"), id));
+            return entry is null ? null : Property(entry, "IsEnabled") as bool?
+                ?? throw new ToolException("unsupported Dalamud profile entry");
+        }
+
+        static object[] ProfileItems(object target, string property)
+        {
+            const int limit = 4096;
+            var items = (Property(target, property) as IEnumerable)?.Cast<object>().Take(limit + 1).ToArray()
+                ?? throw new ToolException($"unsupported Dalamud profile collection: {property}");
+            if (items.Length > limit) throw new ToolException($"Dalamud profile collection exceeds {limit} entries: {property}");
+            return items;
+        }
     }
 
     private static void CheckLoadConflicts(object manager, string path, string name)

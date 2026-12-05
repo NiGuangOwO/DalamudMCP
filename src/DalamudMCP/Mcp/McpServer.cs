@@ -726,6 +726,7 @@ public sealed class McpServer : IDisposable
                         "operationId: poll get_plugin_operation to terminal before repeating. Refresh failures may leave saved " +
                         "repository settings; deletionScheduled is deferred cleanup, not filesDeleted. Plugin configuration is preserved. " +
                         "For local developer plugins use list_dev_plugins and exact filePath, since internal names can repeat. " +
+                        "load_dev_plugin verifies the running build and saves its enabled profile preference, preserving startOnBoot. " +
                         "set_dev_plugin_settings changes startup/reload/error flags without loading. unload_dev_plugin retains registration/settings; " +
                         "remove_dev_plugin removes one explicit DLL location and current instance while preserving files/configuration, never folders. " +
                         "Default-folder files can be rediscovered. These mutations protect the MCP host; lifecycle timeouts do not cancel started tasks. " +
@@ -797,7 +798,7 @@ public sealed class McpServer : IDisposable
                         "For local development plugins, inspect get_dev_plugin_state by exact DLL path first. " +
                         "When autoReload=true, use read-only wait_for_dev_plugin after building, not load_dev_plugin. " +
                         "Require buildVerified=true and the matching buildMvid before test commands. " +
-                        "Use load_dev_plugin only when registration/loading or an explicit watcher change is needed; " +
+                        "Use load_dev_plugin for registration/loading, repairing the enabled profile preference, or an explicit watcher change; " +
                         "omitted autoReload preserves existing settings. For the MCP host reconnect after reload " +
                         "and verify /health.buildMvid. Verify resulting " +
                         "state after actions: a dispatched command/event does not prove success. If a necessary capability " +

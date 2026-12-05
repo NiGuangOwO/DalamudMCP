@@ -11,7 +11,8 @@ Before loading the local version, discover any same-name online installation thr
 | `unload_dev_plugin` | Unloads the registered DLL and verifies its resulting state. Preserves registration, files, startup and watcher settings. An enabled watcher may reload the plugin on a subsequent file change. |
 | `remove_dev_plugin` | Unloads and disposes the instance, removes one exact explicit DLL load-location entry and removes the current installer instance. Handles an explicit registration whose DLL is missing. Preserves binaries, manifests and plugin configuration. |
 | `disable_repository_plugin` | Selects only the online instance by exact `internalName`/`expectedVersion`, sets its preference to false in each declaring Dalamud profile, unloads it and verifies that no active profile wants it. Preserves the online installation and a same-name developer instance. Uses installer operation polling. |
-| `load_dev_plugin` / `reload_dev_plugin` | Existing guarded registration/loading and reload with MVID verification. Use `wait_for_dev_plugin` after a build when automatic reload is enabled. |
+| `load_dev_plugin` | Registers and loads the DLL, verifies its running MVID, and saves the developer plugin's enabled preference in its Dalamud profile (`enabledInProfile=true`). A plugin without a profile entry uses the default profile. A repeated call can repair a missing or disabled entry for an already loaded build. The `startOnBoot` flag is preserved. |
+| `reload_dev_plugin` | Reloads a registered plugin and verifies the new assembly and MVID. Use `wait_for_dev_plugin` after a build when automatic reload is enabled. |
 
 For example, discover the target with `list_dev_plugins`, then change one flag:
 
@@ -20,6 +21,8 @@ For example, discover the target with `list_dev_plugins`, then change one flag:
 ```
 
 Unload or remove with the same exact `filePath` and optional `timeoutMs` (1000–30000, default 15000). Only `status=completed` and `stateVerified=true` confirm the reported result. A timeout does not cancel an already-started Dalamud task. Inspect `list_dev_plugins` before retrying; developer lifecycle mutations remain serialized until the underlying task ends. A timeout during removal may leave an unloaded or disposed registration requiring a subsequent cleanup call.
+
+For a developer plugin in the default profile, the tested CN Dalamud startup path requires both the saved enabled preference and `startOnBoot=true`. A custom profile retains its own activation rules. If multiple profiles declare the plugin and none already has an enabled preference, select the intended profile in Dalamud. `enabledInProfile` confirms the saved preference in Dalamud's profile model. The client queues the disk write.
 
 The list does not scan directories or resolve relative load locations; `otherLocationCount` reports their number. Developer instances already discovered from such locations still appear. Removal requires a single explicit absolute DLL location and never removes a folder registration. Files remaining under Dalamud's default developer directory can be rediscovered by a future scan. No API schedules source-file deletion or deletes plugin configuration. `saveQueued` means Dalamud accepted a save request, not that disk persistence was independently verified.
 

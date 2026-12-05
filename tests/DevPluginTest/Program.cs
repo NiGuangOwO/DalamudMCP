@@ -42,6 +42,13 @@ Check(Enum.IsDefined(disposalType, "WaitBeforeDispose") &&
     "installed SDK exposes the checked unload and disposal contracts");
 Check(sdk.GetType("Dalamud.Plugin.Internal.PluginManager", true)!.GetMethod("RemovePlugin", all,
     new[] { local.BaseType! })?.ReturnType == typeof(void), "installed SDK exposes exact manager removal");
+var profileType = sdk.GetType("Dalamud.Plugin.Internal.Profiles.Profile", true)!;
+Check(profileType.GetMethod("AddOrUpdateAsync", all, new[] { typeof(Guid), typeof(string), typeof(bool), typeof(bool) })
+    ?.ReturnType == typeof(Task), "installed SDK exposes profile updates without applying global state");
+var profileEntry = profileType.GetProperty("Plugins", all)!.PropertyType.GetGenericArguments().Single();
+Check(profileEntry.GetProperty("WorkingPluginId", all)?.PropertyType == typeof(Guid) &&
+    profileEntry.GetProperty("IsEnabled", all)?.PropertyType == typeof(bool),
+    "installed SDK exposes saved developer preferences by working plugin ID");
 
 var registry = new ToolRegistry();
 DevPluginTools.Register(registry, new GameServices());
@@ -134,10 +141,16 @@ try
     var autoPlugin = new FakePlugin { DllFile = new FileInfo(path), Assembly = assembly };
     var loadManager = new FakeManager { InstalledPlugins = new object[] { autoPlugin } };
     var configuration = new FakeConfiguration();
-    var loaded = (JObject)(await DevPluginTools.Load(services, LoadArgs(), () => loadManager,
-        () => throw new Exception("fast path must not access configuration")))!;
+    var profiles = new FakeProfiles();
+    Task<object?> Load(JObject args, Func<object>? getConfiguration = null) => DevPluginTools.Load(services,
+        args, () => loadManager, getConfiguration ?? (() => configuration), () => profiles);
+    var loaded = (JObject)(await Load(LoadArgs(), () => throw new Exception("fast path must not access configuration")))!;
+    Check(loaded.Value<bool>("enabledInProfile") && profiles.DefaultProfile.Saved(autoPlugin) is true &&
+        profiles.DefaultProfile.Saves == 1, "fast path repairs a missing enabled preference for a running plugin");
+    await Load(LoadArgs());
     Check(loaded.Value<bool>("buildVerified") && autoPlugin.Writes == 0 && autoPlugin.Loads == 0 && loadManager.Scans == 0,
-        "existing auto-reloading build uses verification without config access, scan, save or LoadAsync");
+        "existing auto-reloading build uses verification without config access, scan or LoadAsync");
+    Check(profiles.DefaultProfile.Saves == 1, "repeated load leaves an already saved enabled preference alone");
     autoPlugin.InternalName = "DifferentPlugin";
     await Reject(() => DevPluginTools.Load(services, LoadArgs(), () => loadManager, () => configuration),
         "auto-reload fast path refuses a registered name that disagrees with the manifest");
@@ -145,24 +158,31 @@ try
 
     var disabled = new FakePlugin(false) { DllFile = new FileInfo(path), Assembly = assembly };
     loadManager.InstalledPlugins = new object[] { disabled };
-    loaded = (JObject)(await DevPluginTools.Load(services, LoadArgs(), () => loadManager, () => configuration))!;
+    loaded = (JObject)(await Load(LoadArgs()))!;
     Check(loaded.Value<bool>("buildVerified") && !disabled.AutomaticReload && disabled.Writes == 0 && disabled.Loads == 0,
         "loader omission preserves an existing disabled watcher");
 
     var explicitArgs = LoadArgs(); explicitArgs["autoReload"] = true;
-    await DevPluginTools.Load(services, explicitArgs, () => loadManager, () => configuration);
+    await Load(explicitArgs);
     Check(disabled.AutomaticReload && disabled.Writes == 1, "explicit watcher change remains supported");
 
-    var unloaded = new FakePlugin { DllFile = new FileInfo(path), Assembly = assembly, IsLoaded = false };
+    var unloaded = new FakePlugin { DllFile = new FileInfo(path), Assembly = assembly, IsLoaded = false, StartOnBoot = false };
+    var customProfile = new FakeProfile();
+    profiles.Profiles.Add(customProfile);
+    customProfile.Plugins.Add(new FakeProfileEntry(unloaded.EffectiveWorkingPluginId, false));
     loadManager.InstalledPlugins = new object[] { unloaded };
-    await DevPluginTools.Load(services, LoadArgs(), () => loadManager, () => configuration);
+    await Load(LoadArgs());
     Check(unloaded.Loads == 1 && unloaded.IsLoaded, "unloaded plugin with enabled watcher still receives requested initial load");
+    Check(customProfile.Saved(unloaded) is true && profiles.DefaultProfile.Saved(unloaded) is null && !unloaded.StartOnBoot,
+        "existing profile membership and an explicit start-on-boot opt-out are preserved");
 
     var added = new FakePlugin(false) { DllFile = new FileInfo(path), Assembly = assembly, IsLoaded = false };
     loadManager.InstalledPlugins = [];
     loadManager.OnScan = () => loadManager.InstalledPlugins = new object[] { added };
-    await DevPluginTools.Load(services, LoadArgs(), () => loadManager, () => configuration);
+    await Load(LoadArgs());
     Check(added.AutomaticReload && added.Writes == 1 && added.Loads == 1, "new registration defaults to enabled watcher and loads once");
+    Check(added.StartOnBoot && profiles.DefaultProfile.Saved(added) is true,
+        "new registration records the enabled state required by the SDK boot path");
 
     var stale = new FakePlugin(false) { DllFile = new FileInfo(path), Assembly = typeof(string).Assembly };
     loadManager.InstalledPlugins = new object[] { stale }; loadManager.OnScan = null;
@@ -179,11 +199,14 @@ try
     await Reject(() => DevPluginTools.Load(services, LoadArgs(), () => loadManager, () => configuration),
         "an unloaded online instance still enabled by a profile is not considered disabled");
     online.IsWantedByAnyProfile = false;
+    profiles.DefaultProfile.Plugins.Add(new FakeProfileEntry(online.EffectiveWorkingPluginId, false));
     var localWithOnline = new FakePlugin(false) { DllFile = new FileInfo(path), Assembly = assembly, IsLoaded = false };
     loadManager.OnScan = () => loadManager.InstalledPlugins = new object[] { online, localWithOnline };
-    var withOnline = (JObject)(await DevPluginTools.Load(services, LoadArgs(), () => loadManager, () => configuration))!;
+    var withOnline = (JObject)(await Load(LoadArgs()))!;
     Check(withOnline.Value<bool>("buildVerified") && localWithOnline.Loads == 1 && !online.IsLoaded && online.Unloads == 0 &&
         loadManager.InstalledPlugins.Contains(online), "a disabled online installation remains installed while the verified local version loads");
+    Check(profiles.DefaultProfile.Saved(online) is false && profiles.DefaultProfile.Saved(localWithOnline) is true,
+        "persisting the developer identity keeps the same-name repository identity disabled");
     online.IsLoaded = true;
     await Reject(() => DevPluginTools.Load(services, LoadArgs(), () => loadManager, () => configuration),
         "the automatic-reload fast path also refuses an enabled online copy");
@@ -383,6 +406,7 @@ internal sealed class FakePlugin
     public bool IsDev { get; set; } = true;
     public bool IsLoaded { get; set; } = true;
     public bool IsWantedByAnyProfile { get; set; }
+    public Guid EffectiveWorkingPluginId { get; } = Guid.NewGuid();
     public string? StateOverride { get; set; }
     public string State => StateOverride ?? (IsLoaded ? "Loaded" : "Unloaded");
     public bool StartOnBoot { get; set; } = true;
@@ -404,5 +428,27 @@ internal sealed class FakePlugin
     { Unloads++; if (OnUnload is not null) await OnUnload(); else IsLoaded = false; }
     public async ValueTask DisposeAsync()
     { Disposals++; if (OnDispose is not null) await OnDispose(); IsLoaded = false; StateOverride = "Disposed"; }
+}
+internal sealed class FakeProfiles
+{
+    public FakeProfiles() => Profiles.Add(DefaultProfile);
+    public FakeProfile DefaultProfile { get; } = new();
+    public List<FakeProfile> Profiles { get; } = [];
+    public bool IsBusy => false;
+}
+internal sealed record FakeProfileEntry(Guid WorkingPluginId, bool IsEnabled);
+internal sealed class FakeProfile
+{
+    public List<FakeProfileEntry> Plugins { get; } = [];
+    public int Saves { get; private set; }
+    public bool? Saved(FakePlugin plugin) => Plugins.SingleOrDefault(p => p.WorkingPluginId == plugin.EffectiveWorkingPluginId)?.IsEnabled;
+    public Task AddOrUpdateAsync(Guid id, string name, bool enabled, bool apply)
+    {
+        if (apply) throw new InvalidOperationException("must not apply unrelated profile state");
+        Plugins.RemoveAll(p => p.WorkingPluginId == id);
+        Plugins.Add(new FakeProfileEntry(id, enabled));
+        Saves++;
+        return Task.CompletedTask;
+    }
 }
 internal enum FakeDisposal { WaitBeforeDispose }
