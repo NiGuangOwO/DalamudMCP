@@ -76,6 +76,37 @@ unsafe class Program
         nint Allocate(int size){var p=Marshal.AllocHGlobal(size);new Span<byte>((void*)p,size).Clear();allocations.Add(p);return p;}
         try
         {
+            var callbackTools = plugin.GetType("DalamudMCP.Tools.CallbackTools")!;
+            var readChecked = callbackTools.GetMethod("ReadCheckedDuties", BindingFlags.NonPublic | BindingFlags.Static)!;
+            var dutyAgent = fcs.GetType("FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentContentsFinder")!;
+            var selectedVector = dutyAgent.GetField("SelectedContent")!.FieldType;
+            var contentId = selectedVector.GetGenericArguments()[0];
+            var agent = Allocate(Size(dutyAgent));
+            var highlight = agent + Offset(dutyAgent, "SelectedDuty");
+            var checkedVector = agent + Offset(dutyAgent, "SelectedContent");
+            var checkedEntries = Allocate(Size(contentId) * 6);
+            var regularValue = Convert.ToInt32(Enum.Parse(contentId.GetField("ContentType")!.FieldType, "Regular"));
+            void SetRegularDuty(nint entry, int id)
+            {
+                Marshal.WriteInt32(entry, Offset(contentId, "ContentType"), regularValue);
+                Marshal.WriteInt32(entry, Offset(contentId, "Id"), id);
+            }
+            object? CheckedDuties() => readChecked.Invoke(null, new[] { Pointer.Box((void*)agent, readChecked.GetParameters()[0].ParameterType) });
+            SetRegularDuty(highlight, 809);
+            Check(CheckedDuties()?.ToString() == "[]", "highlighting a duty does not add it to the checked duties");
+            SetRegularDuty(checkedEntries, 809);
+            Marshal.WriteIntPtr(checkedVector, 0, checkedEntries);
+            Marshal.WriteIntPtr(checkedVector, 8, checkedEntries + Size(contentId));
+            Marshal.WriteIntPtr(checkedVector, 16, checkedEntries + 6 * Size(contentId));
+            using (var parsed = System.Text.Json.JsonDocument.Parse(CheckedDuties()!.ToString()!))
+            {
+                var entry = parsed.RootElement[0];
+                Check(parsed.RootElement.GetArrayLength() == 1 && entry.GetProperty("id").GetInt32() == 809 &&
+                    entry.GetProperty("contentType").GetString() == "Regular", "checked duty state reports the actual checked id and content type");
+            }
+            Marshal.WriteIntPtr(checkedVector, 8, checkedEntries + 6 * Size(contentId));
+            Check(CheckedDuties() == null, "oversized native checked duty list is unavailable");
+
             var dummyTools = plugin.GetType("DalamudMCP.Tools.StrikingDummyTools")!;
             var readEnmity = dummyTools.GetMethod("ReadEnmity", BindingFlags.NonPublic | BindingFlags.Static)!;
             var haterType = fcs.GetType("FFXIVClientStructs.FFXIV.Client.Game.UI.Hater")!;

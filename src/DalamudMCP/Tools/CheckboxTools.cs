@@ -57,6 +57,44 @@ internal static unsafe class CheckboxTools
         return found;
     }
 
+    internal static AtkEvent FindButtonClickNotification(AtkResNode* node, AtkEventListener* listener)
+    {
+        AtkEvent? result = null;
+        var next = node->AtkEventManager.Event;
+        for (var i = 0; next != null; i++)
+        {
+            var entry = MemoryProbe.TryReadStruct<AtkEvent>((ulong)next, out _);
+            if (i >= 64 || !entry.HasValue)
+                throw new ToolException("invalid checkbox event chain");
+            if (entry.Value.State.EventType == AtkEventType.ButtonClick && entry.Value.Listener == listener)
+            {
+                if (result.HasValue)
+                    throw new ToolException("ambiguous checkbox ButtonClick notifications");
+                result = entry.Value;
+            }
+            next = entry.Value.NextEvent;
+        }
+
+        return result ?? throw new ToolException("checkbox has no ButtonClick notification for the expected native listener");
+    }
+
+    internal static void SetCheckedAndNotify(AtkResNode* node, nint component, bool desired, AtkEvent notification)
+    {
+        ((AtkComponentCheckBox*)component)->SetChecked(desired);
+        if (!TryReadCheckbox((nint)node, out var afterComponent, out var after) || afterComponent != component || after != desired)
+            throw new ToolException("native checkbox did not reach the requested state; notification was not sent");
+
+        byte* evt = stackalloc byte[0x40];
+        byte* data = stackalloc byte[0x40];
+        new Span<byte>(evt, 0x40).Clear();
+        new Span<byte>(data, 0x40).Clear();
+        *(AtkEvent*)evt = notification;
+        ((AtkEvent*)evt)->NextEvent = null;
+        var listener = notification.Listener;
+        var vtable = (AtkEventListener.AtkEventListenerVirtualTable*)listener->VirtualTable;
+        vtable->ReceiveEvent(listener, AtkEventType.ButtonClick, (int)notification.Param, (AtkEvent*)evt, (AtkEventData*)data);
+    }
+
     private static object Set(JObject args)
     {
         var desired = StrictBoolean(args, "checked");
@@ -97,20 +135,7 @@ internal static unsafe class CheckboxTools
         }
         if (expected.HasValue && expected.Value != before) throw new ToolException("expectedChecked no longer matches");
         // Capture the registered notification before SetChecked can update UI state.
-        var next = node->AtkEventManager.Event;
-        uint? notification = null;
-        for (var i = 0; next != null; i++)
-        {
-            var entry = MemoryProbe.TryReadStruct<AtkEvent>((ulong)next, out _);
-            if (i >= 64 || !entry.HasValue) throw new ToolException("invalid checkbox event chain");
-            if (entry.Value.State.EventType == AtkEventType.ButtonClick && entry.Value.Listener == (AtkEventListener*)unit)
-            {
-                if (notification.HasValue) throw new ToolException("ambiguous checkbox addon notifications");
-                notification = entry.Value.Param;
-            }
-            next = entry.Value.NextEvent;
-        }
-        if (!notification.HasValue) throw new ToolException("checkbox has no registered addon ButtonClick notification");
+        var notification = FindButtonClickNotification(node, (AtkEventListener*)unit).Param;
         var addonId = unit->Id; var nodeId = node->NodeId;
         var changed = !dryRun && before != desired;
         if (changed)
@@ -123,10 +148,10 @@ internal static unsafe class CheckboxTools
             *(AtkResNode**)evt = node;
             *(AtkEventTarget**)(evt + 8) = (AtkEventTarget*)node;
             *(AtkEventListener**)(evt + 16) = (AtkEventListener*)unit;
-            unit->ReceiveEvent(AtkEventType.ButtonClick, (int)notification.Value, (AtkEvent*)evt, (AtkEventData*)data);
+            unit->ReceiveEvent(AtkEventType.ButtonClick, (int)notification, (AtkEvent*)evt, (AtkEventData*)data);
         }
         return new JObject { ["addon"] = name, ["addonId"] = addonId, ["nodeId"] = nodeId,
             ["dryRun"] = dryRun, ["before"] = before, ["checked"] = changed ? desired : before,
-            ["changed"] = changed, ["notificationDispatched"] = changed, ["eventParam"] = notification.Value };
+            ["changed"] = changed, ["notificationDispatched"] = changed, ["eventParam"] = notification };
     }
 }

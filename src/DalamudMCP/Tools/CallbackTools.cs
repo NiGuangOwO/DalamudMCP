@@ -61,19 +61,31 @@ internal static class CallbackTools
         registry.Add(
             "get_contents_finder_state",
             "Read duty finder state",
-            "Reads the duty finder agent, the queue state and the game's current content finder condition id. Useful for checking whether a duty selection or a queue actually took effect before acting on it.",
+            "Reads the highlighted duty, checked queue entries, queue state and current content finder condition id. Use checkedDuties to verify that a duty was checked before queueing.",
             Json.Schema(),
             _ => ContentsFinderState());
 
         registry.Add(
             "open_duty_finder_duty",
             "Open a duty in the duty finder",
-            "Selects a duty with the duty finder agent (AgentContentsFinder.OpenRegularDuty) exactly as the native list does when a player picks an entry, optionally toggling unrestricted party first. This is the reliable way to reach a duty without depending on list row coordinates. The selection is asynchronous; poll get_contents_finder_state until the selection or the content finder condition id updates.",
+            "Opens and highlights a duty with AgentContentsFinder.OpenRegularDuty, optionally setting unrestricted party first. The highlight updates asynchronously and does not check the duty for queueing. Poll get_contents_finder_state, then use check_duty_finder_duty.",
             Json.Schema(
                 ("cfc", "integer", "ContentFinderCondition row id of the duty to select, for example 290.", true),
                 ("unrestricted", "boolean", "Set the unrestricted party (undersized) flag before selecting. Omit to leave it untouched.", false),
                 ("hideIfShown", "boolean", "Pass true to hide the duty finder window if it is already open. Defaults to false.", false)),
             args => OpenDutyFinderDuty(args),
+            mutating: true);
+
+        registry.Add(
+            "check_duty_finder_duty",
+            "Check the highlighted Duty Finder duty",
+            "Checks one regular duty whose highlighted ContentFinderCondition ID and native row label both match. Start with dryRun (default true). Refuses to change any existing different selection. Verifies the result against the native checked entries. Does not join or accept a duty.",
+            Json.Schema(
+                ("addonId", "integer", "Exact visible ContentsFinder addon id from get_contents_finder_state.", true),
+                ("cfc", "integer", "Exact highlighted regular ContentFinderCondition row id.", true),
+                ("expectedName", "string", "Exact localized highlighted row label from get_duty_list.", true),
+                ("dryRun", "boolean", "Report current and planned state without dispatch (default true).", false)),
+            args => CheckDutyFinderDuty(args),
             mutating: true);
 
         registry.Add(
@@ -90,7 +102,7 @@ internal static class CallbackTools
         registry.Add(
             "select_duty_list_group",
             "Toggle the selected duty list group",
-            "Replicates AutoDuty's SelectDuty: while the duty finder's selected row is empty, it fires the list's callback 3 with the number of section headers above the selected row plus one, which expands that group so its duties become selectable. Use it when open_duty_finder_duty has already selected a duty but the join callback is still refused.",
+            "Dispatches the legacy ContentsFinder list callback 3 with the ordinal of the highlighted row's section. This does not verify any change. Use check_duty_finder_duty to check a regular duty for queueing.",
             Json.Schema(
                 ("addon", "string", "Name of the loaded duty finder addon. Defaults to ContentsFinder.", false),
                 ("addonId", "integer", "Raw addon id of the duty finder window, used when the name is ambiguous.", false),
@@ -205,6 +217,7 @@ internal static class CallbackTools
             var agent = AgentContentsFinder.Instance();
             if (agent is not null)
             {
+                var checkedDuties = ReadCheckedDuties(agent);
                 result["agent"] = new JObject
                 {
                     ["addonId"] = agent->AddonId,
@@ -219,7 +232,9 @@ internal static class CallbackTools
                     ["isAddonReady"] = agent->IsAddonReady(),
                     ["isAddonShown"] = agent->IsAddonShown(),
                     ["isAddonHidden"] = agent->IsAddonHidden(),
-                    ["selectedDutyCount"] = agent->ContentList.Count,
+                    ["selectedDutyCount"] = checkedDuties?.Count,
+                    ["checkedDuties"] = checkedDuties,
+                    ["contentListCount"] = agent->ContentList.Count,
                 };
             }
             else
@@ -280,6 +295,97 @@ internal static class CallbackTools
 
         return result;
     }
+
+    internal static unsafe JArray? ReadCheckedDuties(AgentContentsFinder* agent)
+    {
+        var items = agent->SelectedContent;
+        var count = items.LongCount;
+        if (count is < 0 or > 5)
+            return null;
+
+        var result = new JArray();
+        for (var i = 0; i < count; i++)
+        {
+            var item = MemoryProbe.TryReadStruct<ContentsId>((ulong)(items.First + i), out _);
+            if (item == null)
+                return null;
+            result.Add(new JObject { ["contentType"] = item.Value.ContentType.ToString(), ["id"] = item.Value.Id });
+        }
+
+        return result;
+    }
+
+    private static unsafe object CheckDutyFinderDuty(JObject args)
+    {
+        if (args["addonId"]?.Type != JTokenType.Integer || !uint.TryParse(args["addonId"]!.ToString(), out var addonId) || addonId == 0)
+            throw new ToolException("addonId must identify the exact visible ContentsFinder window");
+        if (args["cfc"]?.Type != JTokenType.Integer || !uint.TryParse(args["cfc"]!.ToString(), out var cfc) || cfc == 0)
+            throw new ToolException("cfc must be a positive ContentFinderCondition id");
+        var name = args.Value<string>("expectedName");
+        if (args["expectedName"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace(name) || name.Length > 256)
+            throw new ToolException("expectedName must be the exact localized duty row label");
+
+        var dryRun = CheckboxTools.StrictBoolean(args, "dryRun", true);
+        var unit = UiTools.ResolveAddon("ContentsFinder", args["addonId"]);
+        var agent = AgentContentsFinder.Instance();
+        if (unit == null || unit->NameString != "ContentsFinder" || unit->Id != addonId || !unit->IsVisible || !unit->IsReady ||
+            agent == null || agent->AddonId != addonId)
+            throw new ToolException("exact duty finder window and agent are not ready");
+        if (agent->SelectedDuty.ContentType != ContentsType.Regular || agent->SelectedDuty.Id != cfc)
+            throw new ToolException("the highlighted regular duty no longer matches cfc");
+
+        var list = ((AddonContentsFinder*)unit)->DutyList;
+        if (list == null || list->Items.LongCount is < 1 or > 2000)
+            throw new ToolException("duty list is unavailable");
+        var index = list->SelectedItemIndex;
+        if (index < 0 || index >= list->Items.LongCount)
+            throw new ToolException("no highlighted row in the duty list");
+        var row = list->Items[index].Value;
+        if (row == null || row->IsHidden || IsSectionHeader(row) || !string.Equals(ReadItemText(row), name, StringComparison.Ordinal))
+            throw new ToolException("the highlighted native duty row is hidden or does not match expectedName");
+
+        var before = ReadCheckedDuties(agent) ?? throw new ToolException("native checked duty list is unavailable");
+        var alreadyChecked = HasCheckedRegularDuty(before, cfc);
+        if (!alreadyChecked && before.Count != 0)
+            throw new ToolException("another duty is already checked; existing selection was preserved");
+
+        var renderer = row->Renderer;
+        if (renderer == null || renderer->OwnerNode == null || renderer->OwnerNode->Component != (AtkComponentBase*)renderer ||
+            renderer->OwnerNode->ParentNode != (AtkResNode*)list->OwnerNode || renderer->ListItemIndex != index)
+            throw new ToolException("the highlighted row does not own a live list renderer");
+
+        // ContentsFinder's regular duty row owns the checkbox at node 5. Its ButtonClick
+        // listener is the row renderer, which forwards the changed state to the list and addon.
+        var node = CheckboxTools.Find(renderer->UldManager, 5);
+        if (!CheckboxTools.TryReadCheckbox((nint)node, out var component, out var checkedBox) ||
+            NativeUiVisibility.Read((nint)node) != true || (node->NodeFlags & NodeFlags.Enabled) == 0 || checkedBox != alreadyChecked)
+            throw new ToolException("the highlighted duty checkbox is unavailable or does not match the checked duty list");
+
+        var listener = (AtkEventListener*)renderer;
+        var notification = CheckboxTools.FindButtonClickNotification(node, listener);
+        var nodeId = node->NodeId;
+        var fired = !dryRun && !alreadyChecked;
+        if (fired)
+            CheckboxTools.SetCheckedAndNotify(node, component, true, notification);
+        var after = fired ? ReadCheckedDuties(agent) : before;
+        return new JObject
+        {
+            ["addonId"] = addonId,
+            ["cfc"] = cfc,
+            ["name"] = name,
+            ["selectedIndex"] = index,
+            ["checkboxNodeId"] = nodeId,
+            ["eventParam"] = notification.Param,
+            ["dryRun"] = dryRun,
+            ["alreadyChecked"] = alreadyChecked,
+            ["fired"] = fired,
+            ["checkedDuties"] = after,
+            ["outcomeVerified"] = after != null && HasCheckedRegularDuty(after, cfc),
+        };
+    }
+
+    private static bool HasCheckedRegularDuty(JArray duties, uint cfc) => duties.Any(duty =>
+        duty.Value<string>("contentType") == nameof(ContentsType.Regular) && duty.Value<uint>("id") == cfc);
 
     private static unsafe object OpenDutyFinderDuty(JObject args)
     {
@@ -374,20 +480,7 @@ internal static class CallbackTools
 
         // AutoDuty's HeadersCount: the number of section headers strictly above the selected
         // row. It has to be counted over the whole list, not just the returned window.
-        var headersAboveSelected = 0;
-        for (var i = 0; i < selectedIndex && i < total; i++)
-        {
-            var probe = items[i].Value;
-            if (probe is null)
-            {
-                continue;
-            }
-
-            if (IsSectionHeader(probe))
-            {
-                headersAboveSelected++;
-            }
-        }
+        var section = DutySectionCallbackValue(list, selectedIndex);
 
         var entries = new JArray();
         var shown = Math.Min(total, maxItems);
@@ -438,8 +531,8 @@ internal static class CallbackTools
             ["shown"] = shown,
             ["truncated"] = total > shown,
             ["selectedIndex"] = selectedIndex,
-            ["headersAboveSelected"] = headersAboveSelected,
-            ["sectionCallbackValue"] = headersAboveSelected + 1,
+            ["headersAboveSelected"] = section - 1,
+            ["sectionCallbackValue"] = section,
             ["entries"] = entries,
         };
     }
@@ -494,39 +587,44 @@ internal static class CallbackTools
             return Json.ToolError("the duty finder duty list is not loaded yet");
         }
 
-        var items = list->Items;
-        var total = items.Count;
         var selectedIndex = list->SelectedItemIndex;
-
-        var headersAbove = 0;
-        for (var i = 0; i < selectedIndex && i < total; i++)
-        {
-            var probe = items[i].Value;
-            if (probe is not null && IsSectionHeader(probe))
-            {
-                headersAbove++;
-            }
-        }
-
-        var section = (uint)(headersAbove + 1);
-        var payload = stackalloc AtkValue[2];
-        payload[0].Type = AtkValueType.Int;
-        payload[0].Int = 3;
-        payload[1].Type = AtkValueType.UInt;
-        payload[1].UInt = section;
-
-        var accepted = unit->FireCallback(2, payload, true);
+        var section = DutySectionCallbackValue(list, selectedIndex);
+        var accepted = FireDutySectionCallback(unit, section);
 
         return new JObject
         {
             ["addon"] = unit->NameString,
             ["addonId"] = unit->Id,
             ["selectedIndex"] = selectedIndex,
-            ["headersAboveSelected"] = headersAbove,
+            ["headersAboveSelected"] = section - 1,
             ["sectionCallbackValue"] = section,
             ["fired"] = true,
             ["callbackAccepted"] = accepted,
         };
+    }
+
+    internal static unsafe uint DutySectionCallbackValue(AtkComponentTreeList* list, int selectedIndex)
+    {
+        var items = list->Items;
+        var section = 1u;
+        for (var i = 0; i < selectedIndex && i < items.Count; i++)
+        {
+            var probe = items[i].Value;
+            if (probe != null && IsSectionHeader(probe))
+                section++;
+        }
+        return section;
+    }
+
+    private static unsafe bool FireDutySectionCallback(AtkUnitBase* unit, uint section)
+    {
+        var payload = stackalloc AtkValue[2];
+        payload[0].Type = AtkValueType.Int;
+        payload[0].Int = 3;
+        payload[1].Type = AtkValueType.UInt;
+        payload[1].UInt = section;
+
+        return unit->FireCallback(2, payload, true);
     }
 
     /// <summary>Use the native discriminator; UIntValues[0] is duty/category data, not a type.</summary>
