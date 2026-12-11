@@ -6,6 +6,13 @@ Prefer a typed tool that waits for the result. If several leaf tools are needed 
 
 Use `move_and_wait` for verified travel in the current territory. Prefer `mode: prefer_flight` outdoors: on longer trips it tries Mount Roulette in mount-enabled territories, checks native takeoff permission, and verifies the distance to the original target. Provide an exact NPC ID and base ID when available; NPC arrival defaults to dismounting within reach. For raw world coordinates, provide `dismountOnArrival: true` when a landing is required. Verify `status: arrived`; a started route, timeout, or stall is not arrival. After a stop, inspect `movementCleanup` before another move. A timeout may leave the character mounted, and the tool does not interact or cross territories.
 
+## Collect runtime evidence with fewer model rounds
+
+- Define the event, required fields, sampling interval and stop condition. Prefer `sample_combat_frames` for same-frame game state, `combat_recording_wait` for an encounter transition, and `analyze_combat_recording` with a focused time or action filter for retained events. Check the tool's completeness and coverage before drawing conclusions.
+- For custom managed state, use one `object_access` `Read` with the needed `paths` per sample. If the host can compose calls locally, sample in one bounded block that ends on the requested event, a deadline, or a read failure. Preserve the required cadence and retain raw samples locally when needed for follow-up. Return the count, timing, relevant transitions, nearby evidence, and any gaps. Use advancing clocks and counters to locate samples unless their behavior is under test.
+- If the host yields a running block, wait for the expected result using the host's bounded wait interval, or do independent work while it runs. Return interim progress when it affects a decision. Reuse verified facts until a relevant state change and batch independent lookups in one model round.
+- Filter schemas, logs and snapshots before returning them. Keep routine checkpoint text around 2 KiB, with targeted follow-up evidence when needed. For a long investigation, carry forward the hypothesis, verified observations and open checks in a short checkpoint. Use context compaction at phase boundaries when the host supports it and sampling has finished.
+
 ## Walk to an NPC and open a known menu
 
 1. Read `get_game_objects` for an exact, targetable `EventNpc` in the current territory. Use the observed `gameObjectId` as a string and the observed `baseId`. If several NPCs match, disambiguate from the task and live position before acting.
