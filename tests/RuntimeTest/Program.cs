@@ -73,11 +73,20 @@ try{
  var eventId=catalog.Id(typeof(Fixture).GetEvent(nameof(Fixture.Changed))!);
  observed.Manage(new JObject{["action"]="Add",["mode"]="Hostevent",["instance"]=handle,["member"]=eventId});obj.Raise();
  Check(((JArray)((JObject)observed.Evidence(new JObject{["cursor"]=page["nextCursor"]}))["items"]!).Count==1,"discovered host event records evidence");
- var slot=catalog.Keep(new ManagedFixture());
- observed.Manage(new JObject{["action"]="Add",["mode"]="Managedhook",["instance"]=slot,["member"]=catalog.Id(typeof(ManagedFixture).GetMethod(nameof(ManagedFixture.Sum))!)});
- Check(new ManagedFixture().Sum(1,2)==3,"managed observation preserves non-target object behavior");
- Check(((ManagedFixture)catalog.Root(slot).Value!).Sum(3,4)==7,"managed prefix preserves original return");
- Check(((JArray)((JObject)observed.Evidence(new JObject()))["items"]!).Count==3,"managed hook records only requested instance");
+ Type? harmonyType = null;
+ try { harmonyType = Type.GetType("HarmonyLib.Harmony, 0Harmony", false); } catch { }
+ if (harmonyType is not null)
+ {
+  var slot=catalog.Keep(new ManagedFixture());
+  observed.Manage(new JObject{["action"]="Add",["mode"]="Managedhook",["instance"]=slot,["member"]=catalog.Id(typeof(ManagedFixture).GetMethod(nameof(ManagedFixture.Sum))!)});
+  Check(new ManagedFixture().Sum(1,2)==3,"managed observation preserves non-target object behavior");
+  Check(((ManagedFixture)catalog.Root(slot).Value!).Sum(3,4)==7,"managed prefix preserves original return");
+  Check(((JArray)((JObject)observed.Evidence(new JObject()))["items"]!).Count==3,"managed hook records only requested instance");
+ }
+ else
+ {
+  Console.WriteLine("SKIP managed Harmony hook checks: 0Harmony not provided by this Dalamud SDK");
+ }
 }finally{Marshal.FreeHGlobal(ptr);}
 Check((bool)((JObject)JObject.FromObject(catalog.Access(new JObject{["action"]="Release",["root"]=handle}))).GetValue("released")!,"object reference released");
 Console.WriteLine($"{checks}/{checks} runtime checks passed");
