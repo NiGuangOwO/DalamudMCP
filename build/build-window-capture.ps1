@@ -35,6 +35,11 @@ Push-Location -LiteralPath $destination
 try {
     & (Join-Path $vc 'bin/Hostx64/x64/cl.exe') @options
     if ($LASTEXITCODE -ne 0) { throw "Window capture worker build failed (exit $LASTEXITCODE)." }
-    (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash |
-        Set-Content -LiteralPath (Join-Path $destination 'window-capture.sha256') -Encoding ascii
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($binary)
+        try { $hash = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+    [System.IO.File]::WriteAllText((Join-Path $destination 'window-capture.sha256'), $hash + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
 } finally { Pop-Location }
