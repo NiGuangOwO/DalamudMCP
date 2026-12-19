@@ -45,7 +45,7 @@ internal static class MoveWorkflow
             ("y", "number", "World Y (height)", true), ("z", "number", "World Z", true));
         schema["properties"]!["expectedPartyContentIds"]!["items"] = new JObject { ["type"] = "string" };
         registry.AddAsync("move_and_wait", "Travel and verify arrival",
-            "One bounded vnavmesh route to a world point or an exact EventNpc. " +
+            "One bounded Navex (preferred when ready) or vnavmesh route to a world point or an exact EventNpc. " +
             "Prefers Mount Roulette and flight for longer trips where the client permits it; prefer_flight may use ground movement. " +
             "Verifies distance to the original destination, reports stalls, and stops only its own route. " +
             "NPC arrival normally requires dismount; this tool never targets or interacts. Does not travel between territories.",
@@ -209,7 +209,7 @@ internal static class MoveWorkflow
             catch (Exception e)
             {
                 svc.Log.Debug(e, "Travel workflow failed");
-                result["reason"] = "vnavmesh or native movement state was unavailable";
+                result["reason"] = "navigation plugin or native movement state was unavailable";
             }
             finally
             {
@@ -223,6 +223,19 @@ internal static class MoveWorkflow
                     }
                     catch (Exception) { result["movementCleanup"] = "stop_unverified"; }
                 }
+                else if (route is { HasPendingPlan: true })
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                    try
+                    {
+                        await FrameworkWorkflow.Frame(svc.Framework, () =>
+                        {
+                            route.ReleaseUnstarted();
+                            return true;
+                        }, cleanup.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception) { /* Best-effort plan handle cleanup. */ }
+                }
                 result["lastStage"] = stage;
                 result["elapsedMs"] = timer.ElapsedMilliseconds;
             }
@@ -235,7 +248,8 @@ internal static class MoveWorkflow
             var mountRequested = await Frame(() =>
             {
                 var state = Read();
-                route = new OwnedNavPath(svc.PluginInterface);
+                route = new OwnedNavPath(svc.PluginInterface, svc.Framework);
+                result["provider"] = route.Provider;
                 route.RequireIdle();
                 var wantsMount = request.Mode == "flight" ||
                     (request.Mode == "prefer_flight" && state.Distance >= MountDistance);
@@ -271,8 +285,16 @@ internal static class MoveWorkflow
                 if (state.Distance <= request.Radius) return (state, false, (IReadOnlyList<Vector3>)Array.Empty<Vector3>());
                 var wantsFlight = request.Mode == "flight" || (request.Mode == "prefer_flight" &&
                     (state.InFlight || initial.Distance >= MountDistance));
-                var flight = wantsFlight && (state.InFlight || (state.Mounted && FlightAllowed()));
+                var canFlight = wantsFlight && (state.InFlight || (state.Mounted && FlightAllowed()));
+                var flight = canFlight;
                 if (!flight && request.Mode == "flight") throw new ToolException("the client did not verify permission to fly");
+                if (canFlight && !route!.IsFlightReady())
+                {
+                    if (request.Mode == "flight" || state.InFlight)
+                        throw new ToolException($"{route.Provider} flight navigation data is not ready");
+                    flight = false;
+                    result["flightUnavailable"] = "nav_flight_not_ready";
+                }
                 if (!flight && state.InFlight) throw new ToolException("land before requesting a ground route");
                 if (!flight && wantsFlight && result["flightUnavailable"] is null)
                     result["flightUnavailable"] = "the_client_does_not_allow_takeoff";
@@ -289,17 +311,29 @@ internal static class MoveWorkflow
                     var state = Read();
                     if (Vector3.Distance(state.Position, from.Position) > 2)
                         throw new ToolException("the player moved while selecting a route");
-                    return route!.Plan(state.Position, point, fly, ct);
+                    var planMode = !fly
+                        ? NavPlanMode.Ground
+                        : request.Mode == "flight" || (state.InFlight && Vector3.Distance(state.Position, point) <= 12f)
+                            ? NavPlanMode.Flight
+                            : NavPlanMode.Hybrid;
+                    return route!.Plan(state.Position, point, planMode, ct);
                 }, ct).ConfigureAwait(false);
                 var path = await pending.WaitAsync(ct).ConfigureAwait(false);
                 var started = await Frame(() =>
                 {
                     var state = Read();
-                    if (state.Distance <= request.Radius) return "arrived";
+                    if (state.Distance <= request.Radius)
+                    {
+                        route!.ReleaseUnstarted();
+                        return "arrived";
+                    }
                     if (Vector3.Distance(state.Position, from.Position) > 2 || (fly && !state.Mounted))
                         throw new ToolException("the player moved or lost the mount before the route could start");
                     if (!OwnedNavPath.IsUsablePath(path, state.Position, state.Target, request.Radius, 3200))
+                    {
+                        route!.ReleaseUnstarted();
                         return "bad_path";
+                    }
                     route!.Start(path, fly);
                     result["pathStarted"] = true;
                     result["routeEndpoint"] = Conv.Vec3(path[^1]);
@@ -377,7 +411,7 @@ internal static class MoveWorkflow
                 {
                     Add(nav.FloorAt(target + offset));
                     // Floor projection can land on the opposite side of a nearby obstruction.
-                    // Also try the raw offset on foot: vnavmesh must return a path whose end passes the reach check.
+                    // Also try the raw offset on foot: the navigator must return a path whose end passes the reach check.
                     if (!flying) Add(target + offset);
                 }
             }
@@ -393,7 +427,7 @@ internal static class MoveWorkflow
                 var at = Read();
                 if (at.Distance > request.Radius) throw new ToolException("moved out of arrival range before dismounting");
                 if (!at.Mounted) return false;
-                route ??= new OwnedNavPath(svc.PluginInterface);
+                route ??= new OwnedNavPath(svc.PluginInterface, svc.Framework);
                 route.RequireIdle();
                 if (at.InFlight && !NearFloor(route, at.Position))
                     throw new ToolException("no nearby floor was verified for landing");

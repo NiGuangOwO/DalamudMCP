@@ -25,7 +25,7 @@ internal static class NpcInteractionTools
             "interact_with_npc",
             "Approach an NPC and verify its dialogue",
             "One bounded native NPC workflow. Use a live EventNpc object ID, base ID and territory ID. " +
-            "Optionally approach from at most 40 yalms on foot with vnavmesh, then interact once and wait for a fresh expected addon. " +
+            "Optionally approach from at most 40 yalms on foot with Navex or vnavmesh, then interact once and wait for a fresh expected addon. " +
             "For a known SelectString/SelectIconString choice, pass its exact menuLabel and a different expectedResultAddon; " +
             "optionally verify exact visible result text. No other menu or confirmation is activated. " +
             "Stops on unexpected state. outcomeVerified refers only to the requested addon transition. " +
@@ -216,6 +216,18 @@ internal static class NpcInteractionTools
                     }
                     catch (Exception) { response["movementCleanup"] = "stop_unverified"; }
                 }
+                else if (route is { HasPendingPlan: true })
+                {
+                    try
+                    {
+                        await svc.Framework.RunOnFrameworkThread(() =>
+                        {
+                            route.ReleaseUnstarted();
+                            return true;
+                        }).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                    }
+                    catch (Exception) { /* Best-effort plan handle cleanup. */ }
+                }
                 response["lastStage"] = stage;
                 response["elapsedMs"] = timer.ElapsedMilliseconds;
             }
@@ -234,22 +246,30 @@ internal static class NpcInteractionTools
                     var (player, npc) = BeforeInteraction();
                     if (Distance(player, npc) > MaxApproachDistance)
                         throw new ToolException("NPC moved beyond the permitted approach range");
-                    route = new OwnedNavPath(svc.PluginInterface);
+                    route = new OwnedNavPath(svc.PluginInterface, svc.Framework);
+                    response["provider"] = route.Provider;
                     var target = npc.Position;
                     var planned = route.FloorAt(target) is { } floor && Vector3.Distance(target, floor) <= Reach
                         ? floor : target;
-                    return (player.Position, target, route.Plan(player.Position, planned, false, ct));
+                    return (player.Position, target, route.Plan(player.Position, planned, NavPlanMode.Ground, ct));
                 }, ct).ConfigureAwait(false);
                 var path = await pending.WaitAsync(ct).ConfigureAwait(false);
                 stage = "walk";
                 var walking = await Frame(() =>
                 {
                     var (player, npc) = BeforeInteraction();
-                    if (Distance(player, npc) <= Reach) return false;
+                    if (Distance(player, npc) <= Reach)
+                    {
+                        route!.ReleaseUnstarted();
+                        return false;
+                    }
                     if (Vector3.Distance(player.Position, origin) > Reach || Vector3.Distance(npc.Position, destination) > 1f)
                         throw new ToolException("player or NPC moved while the route was planned");
                     if (!OwnedNavPath.IsUsablePath(path, player.Position, npc.Position, Reach, 120, 512))
-                        throw new ToolException("vnavmesh did not return a short path ending within interaction range");
+                    {
+                        route!.ReleaseUnstarted();
+                        throw new ToolException($"{route!.Provider} did not return a short path ending within interaction range");
+                    }
                     route!.Start(path, false);
                     return true;
                 }, ct).ConfigureAwait(false);
@@ -282,7 +302,7 @@ internal static class NpcInteractionTools
             catch (Exception ex) when (ex is not (OperationCanceledException or ToolException))
             {
                 svc.Log.Debug(ex, "NPC approach IPC failed");
-                throw new ToolException("vnavmesh could not complete the NPC approach");
+                throw new ToolException($"{route?.Provider ?? "navigation plugin"} could not complete the NPC approach");
             }
         }
 

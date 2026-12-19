@@ -143,7 +143,7 @@ These records describe specific builds and scenarios; test counts are not a comp
   Future updates may require changes to structure mappings or tool implementations.
 - Live validation covers selected scenarios. External IPC effects, navigation, plugin lifecycle operations,
   combat, duties and other UI contexts require separate validation for the intended workflow.
-- Navigation requires [vnavmesh](https://github.com/awgil/ffxiv_navmesh) to be installed and loaded.
+- Navigation requires [Navex](https://github.com/AtmoOmen/Navex) or [vnavmesh](https://github.com/awgil/ffxiv_navmesh) to be installed and loaded (Navex is preferred when both are ready).
   A successful dispatch does not establish that movement, a callback or another game action completed.
 - Isolated game-window capture and runtime exploration are available; see [runtime tools](runtime-explorer.md). Prefer structured native UI text for ordinary labels.
 - Object queries read the object table before filtering. Event collection is preferable to frequent full-state polling where applicable.

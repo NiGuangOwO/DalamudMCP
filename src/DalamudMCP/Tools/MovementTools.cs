@@ -10,12 +10,12 @@ using NumericsVector3 = System.Numerics.Vector3;
 namespace DalamudMCP.Tools;
 
 /// <summary>
-/// Auto-walks the character to a destination by delegating pathfinding to the vnavmesh plugin
-/// over IPC. Nothing here reimplements navigation: when vnavmesh is absent the call reports
-/// that clearly instead of pretending to move.
+/// Auto-walks the character to a destination by delegating pathfinding to Navex or vnavmesh over
+/// IPC. Nothing here reimplements navigation: when no navigation plugin is available the call
+/// reports that clearly instead of pretending to move.
 ///
 /// The IPC surface itself lives in <see cref="NavmeshBridge"/>, shared with the position and
-/// coordinate tools so there is one place that knows how vnavmesh is addressed.
+/// coordinate tools so there is one place that knows how navigation providers are addressed.
 /// </summary>
 internal static class MovementTools
 {
@@ -27,7 +27,7 @@ internal static class MovementTools
             "move_to_entity",
             "Move to entity",
             "Starts auto-movement toward a game object, following a real navigation mesh. Requires " +
-            "the vnavmesh plugin; the destination is snapped to the floor mesh before moving.",
+            "Navex (preferred when ready) or vnavmesh; the destination is snapped to the floor mesh before moving.",
             Json.Schema(
                 ("gameObjectId", "string", "Game object id, decimal or 0x-prefixed hex", true),
                 ("allowFlight", "boolean", "Permit flying where the zone allows it (default: false)", false)),
@@ -38,7 +38,7 @@ internal static class MovementTools
             "move_to_nearby_targetable_object",
             "Move to nearby targetable object",
             "Finds the closest targetable object whose name contains the given text and starts " +
-            "auto-movement toward it. Requires the vnavmesh plugin.",
+            "auto-movement toward it. Requires Navex (preferred when ready) or vnavmesh.",
             Json.Schema(
                 ("name", "string", "Substring of the object name to walk to", true),
                 ("maxDistance", "number", "Search radius in yalms (default: 30)", false),
@@ -113,7 +113,7 @@ internal static class MovementTools
         return result;
     }
 
-    /// <summary>Snaps the destination to the floor mesh and asks vnavmesh to walk there.</summary>
+    /// <summary>Snaps the destination to the floor mesh and asks Navex or vnavmesh to walk there.</summary>
     private static JObject StartMove(GameServices svc, IGameObject target, bool allowFlight)
     {
         var navmesh = new NavmeshBridge(svc.PluginInterface);
@@ -129,14 +129,20 @@ internal static class MovementTools
             ["destination"] = Conv.Vec3(destination),
         };
 
+        if (outcome.Provider is not null)
+            payload["provider"] = outcome.Provider;
+
+        if (outcome.PlanId is { } planId)
+            payload["planId"] = planId;
+
         if (outcome.Reason is not null)
         {
             payload["reason"] = outcome.Reason;
-            if (outcome.Reason == "vnavmesh_ipc_missing")
+            if (outcome.Reason is "nav_ipc_missing" or "vnavmesh_ipc_missing")
             {
                 throw new ToolException(
-                    "the vnavmesh plugin is not available over IPC, so movement cannot be started. " +
-                    "Install and load vnavmesh to use movement tools.");
+                    "neither Navex nor vnavmesh is available over IPC, so movement cannot be started. " +
+                    "Install and load Navex or vnavmesh to use movement tools.");
             }
         }
 

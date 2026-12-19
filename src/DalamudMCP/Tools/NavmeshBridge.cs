@@ -7,21 +7,33 @@ using NumericsVector3 = System.Numerics.Vector3;
 namespace DalamudMCP.Tools;
 
 /// <summary>
-/// Shared binding over the vnavmesh plugin's IPC surface, used by every tool that walks the
-/// character for us.
+/// Shared binding over the Navex and vnavmesh plugins' IPC surfaces, used by every tool that walks
+/// the character for us. When both plugins are loaded, Navex is preferred whenever it is available
+/// and ready; vnavmesh serves as a fallback and remains fully supported on its own.
 ///
-/// Nothing here reimplements navigation: when vnavmesh is absent, or refuses, the outcome carries a
-/// reason code instead of an exception thrown from inside the IPC layer, so the calling tool can
-/// report the gap rather than claim the character moved.
+/// Nothing here reimplements navigation: when no navigation plugin is available, or the provider
+/// refuses, the outcome carries a reason code instead of an exception thrown from inside the IPC
+/// layer, so the calling tool can report the gap rather than claim the character moved.
 ///
-/// Movement uses the three entry points this server has always relied on. Cancelling a move does
-/// not have an established name, which is what <see cref="TryStop"/> exists for: it probes the
-/// candidates in <see cref="StopCandidates"/> and only invokes one whose call gate is actually
-/// registered. Invoking an unregistered gate would throw (or silently do nothing), so a guessed
-/// single name could report success while the character keeps walking.
+/// Cancelling a move probes Navex's <c>Navex.Move.Stop</c> and the known vnavmesh candidates in
+/// <see cref="StopCandidates"/>, invoking only registered call gates. Invoking an unregistered gate
+/// would throw (or silently do nothing), so a guessed single name could report success while the
+/// character keeps walking.
 /// </summary>
 internal sealed class NavmeshBridge
 {
+    private const string NavexReadyIpcName = "Navex.Nav.IsReady";
+    private const string NavexGroundReadyIpcName = "Navex.Nav.IsGroundReady";
+    private const string NavexNearestGroundPointIpcName = "Navex.Query.Ground.NearestPoint";
+    private const string NavexMoveToIpcName = "Navex.Move.To";
+    private const string NavexCurrentPlanIdIpcName = "Navex.Move.CurrentPlanID";
+    private const string NavexStopIpcName = "Navex.Move.Stop";
+
+    private const int NavexModeHybrid = 0;
+    private const int NavexModeGround = 1;
+
+    private static readonly NumericsVector3 NavexGroundHalfExtents = new(4f, 5f, 4f);
+
     private const string ReadyIpcName = "vnavmesh.Nav.IsReady";
     private const string PointOnFloorIpcName = "vnavmesh.Query.Mesh.PointOnFloor";
     private const string PathfindAndMoveToIpcName = "vnavmesh.SimpleMove.PathfindAndMoveTo";
@@ -32,8 +44,7 @@ internal sealed class NavmeshBridge
     /// </summary>
     private const string IsRunningIpcName = "vnavmesh.Path.IsRunning";
 
-    /// <summary>Candidate stop entry points, most plausible first.</summary>
-    private static readonly string[] StopCandidateNames =
+    private static readonly string[] VnavStopCandidateNames =
     {
         "vnavmesh.SimpleMove.Stop",
         "vnavmesh.Path.Stop",
@@ -42,7 +53,26 @@ internal sealed class NavmeshBridge
         "vnavmesh.Move.Stop",
     };
 
+    /// <summary>Candidate stop entry points, most preferred first.</summary>
+    private static readonly string[] StopCandidateNames =
+    {
+        NavexStopIpcName,
+        "vnavmesh.SimpleMove.Stop",
+        "vnavmesh.Path.Stop",
+        "vnavmesh.Nav.Stop",
+        "vnavmesh.Query.Path.Stop",
+        "vnavmesh.Move.Stop",
+    };
+
     private readonly IDalamudPluginInterface? pluginInterface;
+
+    private readonly ICallGateSubscriber<bool>? navexReady;
+    private readonly ICallGateSubscriber<bool>? navexGroundReady;
+    private readonly ICallGateSubscriber<NumericsVector3, NumericsVector3, NumericsVector3?>? navexNearestGroundPoint;
+    private readonly ICallGateSubscriber<NumericsVector3, int, float, ulong>? navexMoveTo;
+    private readonly ICallGateSubscriber<ulong>? navexCurrentPlanId;
+    private readonly ICallGateSubscriber<object>? navexStop;
+
     private readonly ICallGateSubscriber<bool>? ready;
     private readonly ICallGateSubscriber<NumericsVector3, bool, float, NumericsVector3?>? pointOnFloor;
     private readonly ICallGateSubscriber<NumericsVector3, bool, bool>? pathfind;
@@ -52,6 +82,60 @@ internal sealed class NavmeshBridge
     {
         this.pluginInterface = pluginInterface;
         if (pluginInterface is null) return;
+
+        try
+        {
+            navexReady = pluginInterface.GetIpcSubscriber<bool>(NavexReadyIpcName);
+        }
+        catch (Exception)
+        {
+            navexReady = null;
+        }
+
+        try
+        {
+            navexGroundReady = pluginInterface.GetIpcSubscriber<bool>(NavexGroundReadyIpcName);
+        }
+        catch (Exception)
+        {
+            navexGroundReady = null;
+        }
+
+        try
+        {
+            navexNearestGroundPoint = pluginInterface.GetIpcSubscriber<NumericsVector3, NumericsVector3, NumericsVector3?>(NavexNearestGroundPointIpcName);
+        }
+        catch (Exception)
+        {
+            navexNearestGroundPoint = null;
+        }
+
+        try
+        {
+            navexMoveTo = pluginInterface.GetIpcSubscriber<NumericsVector3, int, float, ulong>(NavexMoveToIpcName);
+        }
+        catch (Exception)
+        {
+            navexMoveTo = null;
+        }
+
+        try
+        {
+            navexCurrentPlanId = pluginInterface.GetIpcSubscriber<ulong>(NavexCurrentPlanIdIpcName);
+        }
+        catch (Exception)
+        {
+            navexCurrentPlanId = null;
+        }
+
+        try
+        {
+            navexStop = pluginInterface.GetIpcSubscriber<object>(NavexStopIpcName);
+        }
+        catch (Exception)
+        {
+            navexStop = null;
+        }
 
         try
         {
@@ -87,46 +171,216 @@ internal sealed class NavmeshBridge
     /// <summary>Returns an observed floor point; a missing reply is not proof of ground.</summary>
     public NumericsVector3? TryPointOnFloor(NumericsVector3 raw)
     {
-        if (pointOnFloor is null || !HasFunction(pointOnFloor)) return null;
+        var navexQueryAvailable = navexNearestGroundPoint is not null && HasFunction(navexNearestGroundPoint);
+        if (navexQueryAvailable && IsNavexGroundReady() == true)
+        {
+            var navexPoint = InvokeNavexNearestGround(raw);
+            if (navexPoint is not null) return navexPoint;
+        }
 
-        try
+        if (pointOnFloor is not null && HasFunction(pointOnFloor))
         {
-            // Exclude unlandable surfaces; the 4-yalm half extent is in the horizontal plane.
-            return pointOnFloor.InvokeFunc(raw, false, 4f);
+            try
+            {
+                // Exclude unlandable surfaces; the 4-yalm half extent is in the horizontal plane.
+                var vnavPoint = pointOnFloor.InvokeFunc(raw, false, 4f);
+                if (vnavPoint is not null) return vnavPoint;
+            }
+            catch (Exception)
+            {
+                // Fall through to Navex if available.
+            }
         }
-        catch (Exception)
-        {
-            return null;
-        }
+
+        if (navexQueryAvailable)
+            return InvokeNavexNearestGround(raw);
+
+        return null;
     }
 
-    /// <summary>Asks vnavmesh to path to an already-snapped destination.</summary>
+    /// <summary>Asks Navex (preferred when ready) or vnavmesh to path to an already-snapped destination.</summary>
     public PathfindOutcome StartPathfind(NumericsVector3 destination, bool allowFlight)
     {
-        if (ready is null || pathfind is null || !HasFunction(ready) || !HasFunction(pathfind))
-            return new PathfindOutcome(false, "vnavmesh_ipc_missing");
+        var hasNavex = navexMoveTo is not null && HasFunction(navexMoveTo) &&
+                       ((navexReady is not null && HasFunction(navexReady)) ||
+                        (navexGroundReady is not null && HasFunction(navexGroundReady)));
+        var hasVnav = ready is not null && pathfind is not null && HasFunction(ready) && HasFunction(pathfind);
 
+        if (!hasNavex && !hasVnav)
+            return new PathfindOutcome(false, "nav_ipc_missing", null, null);
+
+        if (hasNavex)
+        {
+            var mode = allowFlight ? NavexModeHybrid : NavexModeGround;
+            bool navexReadyForRequest;
+            try
+            {
+                navexReadyForRequest = allowFlight
+                    ? (navexReady is not null && HasFunction(navexReady) ? navexReady.InvokeFunc() : navexGroundReady!.InvokeFunc())
+                    : (navexGroundReady is not null && HasFunction(navexGroundReady) ? navexGroundReady.InvokeFunc() : navexReady!.InvokeFunc());
+            }
+            catch (Exception)
+            {
+                navexReadyForRequest = false;
+            }
+
+            if (navexReadyForRequest)
+            {
+                try
+                {
+                    var planId = navexMoveTo!.InvokeFunc(destination, mode, 0f);
+                    var started = planId != 0UL;
+                    return new PathfindOutcome(started, started ? null : "pathfind_start_failed", "navex", started ? planId : null);
+                }
+                catch (Exception)
+                {
+                    return new PathfindOutcome(false, "navex_ipc_error", "navex", null);
+                }
+            }
+
+            if (hasVnav)
+            {
+                var vnavReady = false;
+                try
+                {
+                    vnavReady = ready!.InvokeFunc();
+                }
+                catch (Exception)
+                {
+                    vnavReady = false;
+                }
+
+                if (vnavReady)
+                    return StartVnavPathfind(destination, allowFlight);
+            }
+
+            return new PathfindOutcome(false, "navex_not_ready", "navex", null);
+        }
+
+        return StartVnavPathfind(destination, allowFlight);
+    }
+
+    private PathfindOutcome StartVnavPathfind(NumericsVector3 destination, bool allowFlight)
+    {
         try
         {
-            if (!ready.InvokeFunc())
-                return new PathfindOutcome(false, "vnavmesh_not_ready");
+            if (!ready!.InvokeFunc())
+                return new PathfindOutcome(false, "vnavmesh_not_ready", "vnavmesh", null);
 
-            var started = pathfind.InvokeFunc(destination, allowFlight);
-            return new PathfindOutcome(started, started ? null : "pathfind_start_failed");
+            var started = pathfind!.InvokeFunc(destination, allowFlight);
+            return new PathfindOutcome(started, started ? null : "pathfind_start_failed", "vnavmesh", null);
         }
         catch (Exception)
         {
-            return new PathfindOutcome(false, "vnavmesh_ipc_error");
+            return new PathfindOutcome(false, "vnavmesh_ipc_error", "vnavmesh", null);
         }
     }
 
     /// <summary>
-    /// Invokes the first stop candidate whose call gate exists, and re-reads whether a path is
-    /// still running so the caller can tell "asked" from "stopped".
+    /// Invokes available stop entry points for Navex and/or vnavmesh, and re-reads whether a path
+    /// is still running so the caller can tell "asked" from "stopped".
     /// </summary>
     public StopOutcome TryStop()
     {
-        foreach (var name in StopCandidateNames)
+        var hasNavexStop = navexStop is not null && HasAction(navexStop);
+        var (vnavName, vnavGate, vnavMode) = FindVnavStopCandidate();
+        var hasVnavStop = vnavName is not null && vnavGate is not null && vnavMode is not null;
+
+        if (!hasNavexStop && !hasVnavStop)
+            return new StopOutcome(false, null, null, null, "nav_stop_ipc_missing", null, null);
+
+        if (hasNavexStop && !hasVnavStop)
+            return InvokeNavexStop();
+
+        if (!hasNavexStop && hasVnavStop)
+            return InvokeVnavStop(vnavName!, vnavGate!, vnavMode!);
+
+        var navexRunning = ReadNavexRunning();
+        var vnavRunning = ReadVnavmeshRunning();
+
+        if (vnavRunning == true && navexRunning == false)
+            return InvokeVnavStop(vnavName!, vnavGate!, vnavMode!);
+
+        if (navexRunning == true && vnavRunning == false)
+            return InvokeNavexStop();
+
+        if (navexRunning == false && vnavRunning == false)
+        {
+            var idleStop = InvokeNavexStop();
+            return new StopOutcome(
+                idleStop.Available,
+                idleStop.IpcName,
+                idleStop.Mode,
+                idleStop.Returned,
+                idleStop.Reason,
+                idleStop.PathRunningAfter ?? false,
+                "navex");
+        }
+
+        // Both are running or at least one running state is unknown: stop both.
+        var navexResult = InvokeNavexStop();
+        var vnavResult = InvokeVnavStop(vnavName!, vnavGate!, vnavMode!);
+
+        var combinedMode = vnavMode == "action" ? "action" : $"action,{vnavMode}";
+        var firstError = navexResult.Reason ?? vnavResult.Reason;
+        bool? runningAfter =
+            navexResult.PathRunningAfter == true || vnavResult.PathRunningAfter == true
+                ? true
+                : navexResult.PathRunningAfter == false && vnavResult.PathRunningAfter == false
+                    ? false
+                    : null;
+
+        return new StopOutcome(
+            true,
+            $"{NavexStopIpcName}, {vnavName}",
+            combinedMode,
+            vnavResult.Returned,
+            firstError,
+            runningAfter,
+            "navex+vnavmesh");
+    }
+
+    private StopOutcome InvokeNavexStop()
+    {
+        try
+        {
+            navexStop!.InvokeAction();
+            return new StopOutcome(true, NavexStopIpcName, "action", null, null, ReadNavexRunning(), "navex");
+        }
+        catch (Exception)
+        {
+            return new StopOutcome(true, NavexStopIpcName, "action", null, "navex_ipc_error", ReadNavexRunning(), "navex");
+        }
+    }
+
+    private StopOutcome InvokeVnavStop(string name, ICallGateSubscriber<bool> gate, string mode)
+    {
+        if (mode == "function")
+        {
+            try
+            {
+                return new StopOutcome(true, name, "function", gate.InvokeFunc(), null, ReadVnavmeshRunning(), "vnavmesh");
+            }
+            catch (Exception)
+            {
+                return new StopOutcome(true, name, "function", null, "vnavmesh_ipc_error", ReadVnavmeshRunning(), "vnavmesh");
+            }
+        }
+
+        try
+        {
+            gate.InvokeAction();
+            return new StopOutcome(true, name, "action", null, null, ReadVnavmeshRunning(), "vnavmesh");
+        }
+        catch (Exception)
+        {
+            return new StopOutcome(true, name, "action", null, "vnavmesh_ipc_error", ReadVnavmeshRunning(), "vnavmesh");
+        }
+    }
+
+    private (string? Name, ICallGateSubscriber<bool>? Gate, string? Mode) FindVnavStopCandidate()
+    {
+        foreach (var name in VnavStopCandidateNames)
         {
             ICallGateSubscriber<bool>? gate;
             try
@@ -142,36 +396,69 @@ internal sealed class NavmeshBridge
 
             // A provider may publish this as Func<bool> or as a plain Action; both are a real
             // "stop" entry point and both must be checked before anything is invoked.
-            if (HasFunction(gate))
-            {
-                try
-                {
-                    return new StopOutcome(true, name, "function", gate.InvokeFunc(), null, ReadPathRunning());
-                }
-                catch (Exception)
-                {
-                    return new StopOutcome(true, name, "function", null, "vnavmesh_ipc_error", ReadPathRunning());
-                }
-            }
+            if (HasFunction(gate)) return (name, gate, "function");
+            if (HasAction(gate)) return (name, gate, "action");
+        }
 
-            if (HasAction(gate))
+        return (null, null, null);
+    }
+
+    private bool? IsNavexGroundReady()
+    {
+        if (navexGroundReady is not null && HasFunction(navexGroundReady))
+        {
+            try
             {
-                try
-                {
-                    gate.InvokeAction();
-                    return new StopOutcome(true, name, "action", null, null, ReadPathRunning());
-                }
-                catch (Exception)
-                {
-                    return new StopOutcome(true, name, "action", null, "vnavmesh_ipc_error", ReadPathRunning());
-                }
+                return navexGroundReady.InvokeFunc();
+            }
+            catch (Exception)
+            {
+                return null;
             }
         }
 
-        return new StopOutcome(false, null, null, null, "vnavmesh_stop_ipc_missing", null);
+        if (navexReady is not null && HasFunction(navexReady))
+        {
+            try
+            {
+                return navexReady.InvokeFunc();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        return null;
     }
 
-    private bool? ReadPathRunning()
+    private NumericsVector3? InvokeNavexNearestGround(NumericsVector3 raw)
+    {
+        try
+        {
+            return navexNearestGroundPoint!.InvokeFunc(raw, NavexGroundHalfExtents);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private bool? ReadNavexRunning()
+    {
+        if (navexCurrentPlanId is null || !HasFunction(navexCurrentPlanId)) return null;
+
+        try
+        {
+            return navexCurrentPlanId.InvokeFunc() != 0UL;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private bool? ReadVnavmeshRunning()
     {
         if (isRunning is null || !HasFunction(isRunning)) return null;
 
@@ -211,25 +498,31 @@ internal sealed class NavmeshBridge
 }
 
 /// <summary>
-/// Outcome of asking vnavmesh to start a path. <see cref="Reason"/> is a stable code, so callers can
-/// distinguish "plugin missing" from "plugin present but refused" without parsing prose.
+/// Outcome of asking Navex or vnavmesh to start a path. <see cref="Reason"/> is a stable code, so
+/// callers can distinguish "plugin missing" from "plugin present but refused" without parsing prose.
 /// </summary>
 internal readonly struct PathfindOutcome
 {
-    public PathfindOutcome(bool started, string? reason)
+    public PathfindOutcome(bool started, string? reason, string? provider = null, ulong? planId = null)
     {
         Started = started;
         Reason = reason;
+        Provider = provider;
+        PlanId = planId;
     }
 
     public bool Started { get; }
 
     public string? Reason { get; }
+
+    public string? Provider { get; }
+
+    public ulong? PlanId { get; }
 }
 
 /// <summary>
 /// Outcome of a stop attempt: which candidate entry point existed, how it was invoked, and whether
-/// vnavmesh still reports an active path afterwards.
+/// a navigation provider still reports an active path afterwards.
 /// </summary>
 internal readonly struct StopOutcome
 {
@@ -239,7 +532,8 @@ internal readonly struct StopOutcome
         string? mode,
         bool? returned,
         string? reason,
-        bool? pathRunningAfter)
+        bool? pathRunningAfter,
+        string? provider = null)
     {
         Available = available;
         IpcName = ipcName;
@@ -247,6 +541,7 @@ internal readonly struct StopOutcome
         Returned = returned;
         Reason = reason;
         PathRunningAfter = pathRunningAfter;
+        Provider = provider;
     }
 
     /// <summary>True when a candidate call gate existed and was invoked.</summary>
@@ -254,7 +549,7 @@ internal readonly struct StopOutcome
 
     public string? IpcName { get; }
 
-    /// <summary>"function" or "action": the shape the provider registered.</summary>
+    /// <summary>"function" or "action" (or "action,function" when both providers were stopped).</summary>
     public string? Mode { get; }
 
     /// <summary>Raw return value when the entry point is a function; null for actions.</summary>
@@ -263,6 +558,8 @@ internal readonly struct StopOutcome
     /// <summary>Stable reason code when nothing was invoked.</summary>
     public string? Reason { get; }
 
-    /// <summary>Whether a path was still running after the call, when vnavmesh can be asked.</summary>
+    /// <summary>Whether a path was still running after the call, when the provider can be asked.</summary>
     public bool? PathRunningAfter { get; }
+
+    public string? Provider { get; }
 }

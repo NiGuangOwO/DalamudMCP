@@ -48,7 +48,7 @@ internal static class Program
     /// removed; the count assertions below exist to catch an accidental drop during
     /// registration refactors, not to pin the feature set.
     /// </summary>
-    private const int ExpectedTools = 204;
+    private const int ExpectedTools = 205;
 
     private static int checks;
     private static int failures;
@@ -101,6 +101,438 @@ internal static class Program
         bool Retry(uint status) => action.Invoke(null, new object[] { status }) is true;
         Check("action wait allows transient native locks, not wrong targets, jobs or missing resources",
             Retry(579) && Retry(580) && Retry(582) && !Retry(563) && !Retry(574) && !Retry(568));
+    }
+
+    private sealed class FakeIpcEnv
+    {
+        public readonly HashSet<string> Functions = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Actions = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, Func<object?[]?, object?>> FuncHandlers = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, Action<object?[]?>> ActionHandlers = new(StringComparer.Ordinal);
+        public readonly List<string> Calls = new();
+
+        public void AddFunc(string name, Func<object?[]?, object?> handler)
+        {
+            Functions.Add(name);
+            FuncHandlers[name] = handler;
+        }
+
+        public void AddAction(string name, Action<object?[]?> handler)
+        {
+            Actions.Add(name);
+            ActionHandlers[name] = handler;
+        }
+
+        public object BuildPluginInterface(Assembly dalamud)
+        {
+            var piType = dalamud.GetType("Dalamud.Plugin.IDalamudPluginInterface", true)!;
+            return Proxy(piType, (m, args) =>
+            {
+                if (m.Name != "GetIpcSubscriber") return Default(m.ReturnType);
+                var ipcName = (string)args![0]!;
+                return Proxy(m.ReturnType, (sm, sargs) => sm.Name switch
+                {
+                    "get_HasFunction" => Functions.Contains(ipcName),
+                    "get_HasAction" => Actions.Contains(ipcName),
+                    "InvokeFunc" => InvokeFunc(ipcName, sargs),
+                    "InvokeAction" => InvokeAction(ipcName, sargs),
+                    _ => Default(sm.ReturnType),
+                });
+            });
+        }
+
+        private object? InvokeFunc(string name, object?[]? args)
+        {
+            Calls.Add($"func:{name}");
+            return FuncHandlers[name](args);
+        }
+
+        private object? InvokeAction(string name, object?[]? args)
+        {
+            Calls.Add($"action:{name}");
+            ActionHandlers[name](args);
+            return null;
+        }
+    }
+
+    private static async Task CheckNavigationProviders(Assembly dalamud, Assembly pluginAssembly)
+    {
+        const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic;
+        var bridgeType = pluginAssembly.GetType("DalamudMCP.Tools.NavmeshBridge", true)!;
+        var ownedType = pluginAssembly.GetType("DalamudMCP.Tools.OwnedNavPath", true)!;
+        var planModeType = pluginAssembly.GetType("DalamudMCP.Tools.NavPlanMode", true)!;
+        var modeGround = Enum.Parse(planModeType, "Ground");
+        var modeHybrid = Enum.Parse(planModeType, "Hybrid");
+        var stopCandidatesProp = bridgeType.GetProperty("StopCandidates", any | BindingFlags.Static)!;
+        var stopCandidates = (IReadOnlyList<string>)stopCandidatesProp.GetValue(null)!;
+        Check("StopCandidates prioritizes Navex.Move.Stop before vnavmesh candidates",
+            stopCandidates.Count >= 6 && stopCandidates[0] == "Navex.Move.Stop" && stopCandidates.Contains("vnavmesh.Path.Stop"));
+
+        var raw = new System.Numerics.Vector3(1f, 2f, 3f);
+        var snapped = new System.Numerics.Vector3(1f, 2.5f, 3f);
+        var dest = new System.Numerics.Vector3(10f, 2.5f, 20f);
+        var wp = new List<System.Numerics.Vector3> { new(5f, 2.5f, 10f), dest };
+
+        object NewBridge(FakeIpcEnv env) =>
+            Activator.CreateInstance(bridgeType, any | BindingFlags.Instance, null, new[] { env.BuildPluginInterface(dalamud) }, null)!;
+
+        object NewOwned(FakeIpcEnv env) =>
+            Activator.CreateInstance(ownedType, any | BindingFlags.Instance, null, new object?[] { env.BuildPluginInterface(dalamud), null }, null)!;
+
+        object InvokeMethod(object target, string name, params object?[] args)
+            => target.GetType().GetMethod(name, any | BindingFlags.Instance, null, args.Select(a => a?.GetType() ?? typeof(object)).ToArray(), null)!.Invoke(target, args)!;
+
+        FakeIpcEnv MakeNavexEnv(
+            Func<bool> isReady, Func<bool> isGroundReady, Func<bool> isFlightReady,
+            Func<long> getEpoch, Func<ulong> getCurrentPlan, Action<ulong> setCurrentPlan,
+            Dictionary<ulong, (int State, int PathStatus, int CurrentStep, int TotalSteps, int CurrentAction, System.Numerics.Vector3? Destination, List<System.Numerics.Vector3> Waypoints)> plans,
+            List<ulong> canceledPlans, List<ulong> releasedPlans,
+            out Func<System.Numerics.Vector3> lastHalfExtents, out List<(System.Numerics.Vector3 Dest, int Mode, float Tol)> moveToCalls)
+        {
+            var env = new FakeIpcEnv();
+            var capturedHalf = System.Numerics.Vector3.Zero;
+            var moves = new List<(System.Numerics.Vector3, int, float)>();
+            lastHalfExtents = () => capturedHalf;
+            moveToCalls = moves;
+            ulong nextPlan = 100UL;
+
+            env.AddFunc("Navex.Nav.SessionEpoch", _ => getEpoch());
+            env.AddFunc("Navex.Nav.IsReady", _ => isReady());
+            env.AddFunc("Navex.Nav.IsGroundReady", _ => isGroundReady());
+            env.AddFunc("Navex.Nav.IsFlightReady", _ => isFlightReady());
+            env.AddFunc("Navex.Query.Ground.NearestPoint", a =>
+            {
+                capturedHalf = (System.Numerics.Vector3)a![1]!;
+                return (System.Numerics.Vector3?)snapped;
+            });
+            env.AddFunc("Navex.Plan.Create", a =>
+            {
+                var id = ++nextPlan;
+                plans[id] = (1, -1, 0, 0, -1, (System.Numerics.Vector3)a![1]!, new List<System.Numerics.Vector3>());
+                return id;
+            });
+            env.AddFunc("Navex.Plan.Cancel", a =>
+            {
+                canceledPlans.Add((ulong)a![0]!);
+                return true;
+            });
+            env.AddFunc("Navex.Plan.GetInfo", a =>
+            {
+                var id = (ulong)a![0]!;
+                return plans.TryGetValue(id, out var info)
+                    ? info
+                    : (0, -1, 0, 0, -1, (System.Numerics.Vector3?)null, new List<System.Numerics.Vector3>());
+            });
+            env.AddAction("Navex.Plan.Release", a => releasedPlans.Add((ulong)a![0]!));
+            env.AddFunc("Navex.Move.Execute", a =>
+            {
+                var id = (ulong)a![0]!;
+                if (!plans.TryGetValue(id, out var info) || info.State != 2) return false;
+                plans[id] = (3, 1, 0, info.Waypoints.Count, 0, info.Destination, info.Waypoints);
+                setCurrentPlan(id);
+                return true;
+            });
+            env.AddFunc("Navex.Move.To", a =>
+            {
+                var d = (System.Numerics.Vector3)a![0]!;
+                var m = (int)a[1]!;
+                var t = (float)a[2]!;
+                moves.Add((d, m, t));
+                if (m == 2 && !isFlightReady()) return 0UL;
+                var id = ++nextPlan;
+                setCurrentPlan(id);
+                return id;
+            });
+            env.AddFunc("Navex.Move.CurrentPlanID", _ => getCurrentPlan());
+            env.AddAction("Navex.Move.Stop", _ => setCurrentPlan(0UL));
+            return env;
+        }
+
+        FakeIpcEnv MakeVnavEnv(Func<bool> isReady, Func<bool> isRunning, Action<bool> setRunning,
+            Func<bool> isPending, Func<List<System.Numerics.Vector3>> getWaypoints,
+            Action<List<System.Numerics.Vector3>> setWaypoints,
+            List<(System.Numerics.Vector3 Dest, bool Fly)> pathfindCalls,
+            bool stopAsAction = true)
+        {
+            var env = new FakeIpcEnv();
+            env.AddFunc("vnavmesh.Nav.IsReady", _ => isReady());
+            env.AddFunc("vnavmesh.Query.Mesh.PointOnFloor", _ => (System.Numerics.Vector3?)snapped);
+            env.AddFunc("vnavmesh.SimpleMove.PathfindAndMoveTo", a =>
+            {
+                pathfindCalls.Add(((System.Numerics.Vector3)a![0]!, (bool)a[1]!));
+                setRunning(true);
+                return true;
+            });
+            env.AddFunc("vnavmesh.Nav.PathfindCancelable", _ => Task.FromResult(new List<System.Numerics.Vector3>(wp)));
+            env.AddAction("vnavmesh.Path.MoveTo", a =>
+            {
+                setWaypoints(new List<System.Numerics.Vector3>((List<System.Numerics.Vector3>)a![0]!));
+                setRunning(true);
+            });
+            if (stopAsAction)
+                env.AddAction("vnavmesh.Path.Stop", _ => { setRunning(false); setWaypoints(new List<System.Numerics.Vector3>()); });
+            else
+                env.AddFunc("vnavmesh.Path.Stop", _ => { setRunning(false); setWaypoints(new List<System.Numerics.Vector3>()); return true; });
+            env.AddFunc("vnavmesh.Path.IsRunning", _ => isRunning());
+            env.AddFunc("vnavmesh.SimpleMove.PathfindInProgress", _ => isPending());
+            env.AddFunc("vnavmesh.Path.ListWaypoints", _ => getWaypoints());
+            return env;
+        }
+
+        // 1. Navex only
+        {
+            bool navReady = false, navGroundReady = true, navFlightReady = false;
+            long epoch = 1;
+            ulong currentPlan = 0;
+            var plans = new Dictionary<ulong, (int, int, int, int, int, System.Numerics.Vector3?, List<System.Numerics.Vector3>)>();
+            var canceled = new List<ulong>();
+            var released = new List<ulong>();
+            var env = MakeNavexEnv(() => navReady, () => navGroundReady, () => navFlightReady, () => epoch,
+                () => currentPlan, id => currentPlan = id, plans, canceled, released, out var halfExt, out var moveCalls);
+
+            var bridge = NewBridge(env);
+            var floored = (System.Numerics.Vector3?)InvokeMethod(bridge, "TryPointOnFloor", raw);
+            Check("Navex TryPointOnFloor queries ground nearest point with (4,5,4) half-extents",
+                floored == snapped && halfExt() == new System.Numerics.Vector3(4f, 5f, 4f));
+
+            var groundStart = InvokeMethod(bridge, "StartPathfind", dest, false);
+            Check("Navex StartPathfind(ground) succeeds when only IsGroundReady is true and uses mode 1",
+                Equals(Prop(groundStart, "Started"), true) &&
+                Equals(Prop(groundStart, "Provider"), "navex") &&
+                Prop(groundStart, "PlanId") is ulong gid && gid > 0UL &&
+                moveCalls.Count == 1 && moveCalls[0].Mode == 1);
+
+            var stopped = InvokeMethod(bridge, "TryStop");
+            Check("Navex TryStop invokes Navex.Move.Stop and reports stopped via CurrentPlanID",
+                Equals(Prop(stopped, "Available"), true) &&
+                Equals(Prop(stopped, "Provider"), "navex") &&
+                Equals(Prop(stopped, "IpcName"), "Navex.Move.Stop") &&
+                Equals(Prop(stopped, "Mode"), "action") &&
+                Equals(Prop(stopped, "PathRunningAfter"), false));
+
+            var flightBlocked = InvokeMethod(bridge, "StartPathfind", dest, true);
+            Check("Navex StartPathfind(flight) returns navex_not_ready when IsReady is false",
+                Equals(Prop(flightBlocked, "Started"), false) &&
+                Equals(Prop(flightBlocked, "Reason"), "navex_not_ready") &&
+                Equals(Prop(flightBlocked, "Provider"), "navex"));
+
+            navReady = true;
+            navFlightReady = true;
+            var flightStart = InvokeMethod(bridge, "StartPathfind", dest, true);
+            Check("Navex StartPathfind(flight) succeeds when IsReady is true and uses Hybrid mode 0",
+                Equals(Prop(flightStart, "Started"), true) &&
+                Equals(Prop(flightStart, "Provider"), "navex") &&
+                moveCalls[^1].Mode == 0);
+            currentPlan = 0;
+
+            env.FuncHandlers["Navex.Move.To"] = _ => 0UL;
+            var refused = InvokeMethod(bridge, "StartPathfind", dest, false);
+            Check("Navex StartPathfind reports pathfind_start_failed when Move.To returns 0",
+                Equals(Prop(refused, "Started"), false) && Equals(Prop(refused, "Reason"), "pathfind_start_failed"));
+
+            // OwnedNavPath: Planning -> Ready -> Start -> FollowingOwnedPath -> Finish (stopped)
+            var owned = NewOwned(env);
+            Check("OwnedNavPath selects Navex provider", Equals(Prop(owned, "Provider"), "navex"));
+            var planTask = (Task<List<System.Numerics.Vector3>>)owned.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), planModeType, typeof(System.Threading.CancellationToken) })!
+                .Invoke(owned, new object[] { raw, dest, modeGround, System.Threading.CancellationToken.None })!;
+            var createdId = plans.Keys.Max();
+            plans[createdId] = (2, 1, 0, wp.Count, 0, dest, new List<System.Numerics.Vector3>(wp));
+            var resultPath = await planTask.ConfigureAwait(false);
+            Check("Navex OwnedNavPath.Plan polls Planning -> Ready and returns waypoints", resultPath.Count == 2 && resultPath[^1] == dest);
+            owned.GetType().GetMethod("Start")!.Invoke(owned, new object[] { resultPath, false });
+            Check("Navex OwnedNavPath.FollowingOwnedPath is true while executing own Moving plan",
+                Equals(InvokeMethod(owned, "FollowingOwnedPath"), true));
+            currentPlan = createdId + 99;
+            Check("Navex OwnedNavPath.FollowingOwnedPath is false when another plan ID is active",
+                Equals(InvokeMethod(owned, "FollowingOwnedPath"), false));
+            var untouched = (string)InvokeMethod(owned, "Finish");
+            Check("Navex OwnedNavPath.Finish leaves another active plan untouched and releases own plan",
+                untouched == "other_path_left_untouched" && currentPlan == createdId + 99 && released.Contains(createdId));
+
+            currentPlan = 0;
+            var owned2 = NewOwned(env);
+            var planTask2 = (Task<List<System.Numerics.Vector3>>)owned2.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), planModeType, typeof(System.Threading.CancellationToken) })!
+                .Invoke(owned2, new object[] { raw, dest, modeHybrid, System.Threading.CancellationToken.None })!;
+            var pid2 = plans.Keys.Max();
+            plans[pid2] = (2, 1, 0, wp.Count, 0, dest, new List<System.Numerics.Vector3>(wp));
+            var path2 = await planTask2.ConfigureAwait(false);
+            owned2.GetType().GetMethod("Start")!.Invoke(owned2, new object[] { path2, true });
+            var stopRes = (string)InvokeMethod(owned2, "Finish");
+            Check("Navex OwnedNavPath.Finish stops and releases own active plan",
+                stopRes == "stopped" && currentPlan == 0 && released.Contains(pid2));
+
+            // Finish when inactive
+            var ownedInactive = NewOwned(env);
+            var planTaskInact = (Task<List<System.Numerics.Vector3>>)ownedInactive.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), planModeType, typeof(System.Threading.CancellationToken) })!
+                .Invoke(ownedInactive, new object[] { raw, dest, modeGround, System.Threading.CancellationToken.None })!;
+            var pidInact = plans.Keys.Max();
+            plans[pidInact] = (2, 1, 0, wp.Count, 0, dest, new List<System.Numerics.Vector3>(wp));
+            var pathInact = await planTaskInact.ConfigureAwait(false);
+            ownedInactive.GetType().GetMethod("Start")!.Invoke(ownedInactive, new object[] { pathInact, false });
+            currentPlan = 0;
+            Check("Navex OwnedNavPath.Finish returns inactive when already stopped and releases plan",
+                (string)InvokeMethod(ownedInactive, "Finish") == "inactive" && released.Contains(pidInact));
+
+            // Cancel during Plan
+            var ownedCancel = NewOwned(env);
+            using var cts = new System.Threading.CancellationTokenSource();
+            var cancelTask = (Task<List<System.Numerics.Vector3>>)ownedCancel.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), planModeType, typeof(System.Threading.CancellationToken) })!
+                .Invoke(ownedCancel, new object[] { raw, dest, modeGround, cts.Token })!;
+            var pidCancel = plans.Keys.Max();
+            cts.Cancel();
+            var threwCancel = false;
+            try { await cancelTask.ConfigureAwait(false); } catch (OperationCanceledException) { threwCancel = true; }
+            Check("Navex OwnedNavPath.Plan cancels and releases plan on cancellation",
+                threwCancel && canceled.Contains(pidCancel) && released.Contains(pidCancel));
+
+            // PlanFailed (8)
+            var ownedFail = NewOwned(env);
+            var failTask = (Task<List<System.Numerics.Vector3>>)ownedFail.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), planModeType, typeof(System.Threading.CancellationToken) })!
+                .Invoke(ownedFail, new object[] { raw, dest, modeGround, System.Threading.CancellationToken.None })!;
+            var pidFail = plans.Keys.Max();
+            plans[pidFail] = (8, 0, 0, 0, -1, dest, new List<System.Numerics.Vector3>());
+            var failPath = await failTask.ConfigureAwait(false);
+            Check("Navex OwnedNavPath.Plan releases plan and returns empty list on PlanFailed",
+                failPath.Count == 0 && released.Contains(pidFail));
+
+            // Session epoch change
+            var ownedEpoch = NewOwned(env);
+            var epochTask = (Task<List<System.Numerics.Vector3>>)ownedEpoch.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), planModeType, typeof(System.Threading.CancellationToken) })!
+                .Invoke(ownedEpoch, new object[] { raw, dest, modeGround, System.Threading.CancellationToken.None })!;
+            var pidEpoch = plans.Keys.Max();
+            epoch++;
+            var epochPath = await epochTask.ConfigureAwait(false);
+            Check("Navex OwnedNavPath.Plan releases plan and returns empty list on session epoch change",
+                epochPath.Count == 0 && released.Contains(pidEpoch));
+
+            // ReleaseUnstarted
+            var ownedUnstarted = NewOwned(env);
+            var unstartedTask = (Task<List<System.Numerics.Vector3>>)ownedUnstarted.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), planModeType, typeof(System.Threading.CancellationToken) })!
+                .Invoke(ownedUnstarted, new object[] { raw, dest, modeGround, System.Threading.CancellationToken.None })!;
+            var pidUnstarted = plans.Keys.Max();
+            plans[pidUnstarted] = (2, 1, 0, wp.Count, 0, dest, new List<System.Numerics.Vector3>(wp));
+            await unstartedTask.ConfigureAwait(false);
+            InvokeMethod(ownedUnstarted, "ReleaseUnstarted");
+            Check("Navex OwnedNavPath.ReleaseUnstarted cancels and releases unstarted plan",
+                canceled.Contains(pidUnstarted) && released.Contains(pidUnstarted));
+        }
+
+        // 2. vnavmesh only
+        {
+            bool vReady = true, vRunning = false, vPending = false;
+            var vWaypoints = new List<System.Numerics.Vector3>();
+            var vCalls = new List<(System.Numerics.Vector3, bool)>();
+            var env = MakeVnavEnv(() => vReady, () => vRunning, v => vRunning = v, () => vPending,
+                () => vWaypoints, w => vWaypoints = w, vCalls);
+            var bridge = NewBridge(env);
+            var start = InvokeMethod(bridge, "StartPathfind", dest, false);
+            Check("vnavmesh-only StartPathfind keeps working and reports provider vnavmesh",
+                Equals(Prop(start, "Started"), true) && Equals(Prop(start, "Provider"), "vnavmesh") && vCalls.Count == 1);
+            var stop = InvokeMethod(bridge, "TryStop");
+            Check("vnavmesh-only TryStop invokes vnavmesh.Path.Stop and reports stopped",
+                Equals(Prop(stop, "Available"), true) && Equals(Prop(stop, "Provider"), "vnavmesh") && Equals(Prop(stop, "PathRunningAfter"), false));
+            var owned = NewOwned(env);
+            Check("OwnedNavPath selects vnavmesh when only vnavmesh is present", Equals(Prop(owned, "Provider"), "vnavmesh"));
+            var vPath = await ((Task<List<System.Numerics.Vector3>>)owned.GetType()
+                .GetMethod("Plan", new[] { typeof(System.Numerics.Vector3), typeof(System.Numerics.Vector3), typeof(bool), typeof(System.Threading.CancellationToken) })!
+                .Invoke(owned, new object[] { raw, dest, false, System.Threading.CancellationToken.None })!).ConfigureAwait(false);
+            owned.GetType().GetMethod("Start")!.Invoke(owned, new object[] { vPath, false });
+            Check("vnavmesh OwnedNavPath follows and stops own path",
+                Equals(InvokeMethod(owned, "FollowingOwnedPath"), true) && (string)InvokeMethod(owned, "Finish") == "stopped");
+        }
+
+        // 3. Both Navex and vnavmesh loaded
+        {
+            bool navReady = true, vReady = true, vRunning = false, vPending = false;
+            long epoch = 1;
+            ulong currentPlan = 0;
+            var plans = new Dictionary<ulong, (int, int, int, int, int, System.Numerics.Vector3?, List<System.Numerics.Vector3>)>();
+            var canceled = new List<ulong>();
+            var released = new List<ulong>();
+            var vWaypoints = new List<System.Numerics.Vector3>();
+            var vCalls = new List<(System.Numerics.Vector3, bool)>();
+            var both = MakeNavexEnv(() => navReady, () => navReady, () => navReady, () => epoch,
+                () => currentPlan, id => currentPlan = id, plans, canceled, released, out _, out var moveCalls);
+            // Merge vnavmesh gates into same env
+            both.AddFunc("vnavmesh.Nav.IsReady", _ => vReady);
+            both.AddFunc("vnavmesh.Query.Mesh.PointOnFloor", _ => (System.Numerics.Vector3?)snapped);
+            both.AddFunc("vnavmesh.SimpleMove.PathfindAndMoveTo", a => { vCalls.Add(((System.Numerics.Vector3)a![0]!, (bool)a[1]!)); vRunning = true; return true; });
+            both.AddFunc("vnavmesh.Nav.PathfindCancelable", _ => Task.FromResult(new List<System.Numerics.Vector3>(wp)));
+            both.AddAction("vnavmesh.Path.MoveTo", a => { vWaypoints = new List<System.Numerics.Vector3>((List<System.Numerics.Vector3>)a![0]!); vRunning = true; });
+            both.AddAction("vnavmesh.Path.Stop", _ => { vRunning = false; vWaypoints.Clear(); });
+            both.AddFunc("vnavmesh.Path.IsRunning", _ => vRunning);
+            both.AddFunc("vnavmesh.SimpleMove.PathfindInProgress", _ => vPending);
+            both.AddFunc("vnavmesh.Path.ListWaypoints", _ => vWaypoints);
+
+            var bridge = NewBridge(both);
+            var prefer = InvokeMethod(bridge, "StartPathfind", dest, false);
+            Check("dual-loaded StartPathfind prefers Navex when Navex is ready",
+                Equals(Prop(prefer, "Provider"), "navex") && moveCalls.Count == 1 && vCalls.Count == 0);
+            currentPlan = 0;
+
+            navReady = false;
+            var fallback = InvokeMethod(bridge, "StartPathfind", dest, false);
+            Check("dual-loaded StartPathfind falls back to vnavmesh when Navex is not ready",
+                Equals(Prop(fallback, "Provider"), "vnavmesh") && vCalls.Count == 1);
+
+            // Stop only vnavmesh when only vnavmesh is running
+            both.Calls.Clear();
+            var stopV = InvokeMethod(bridge, "TryStop");
+            Check("dual-loaded TryStop stops only vnavmesh when only vnavmesh is running",
+                Equals(Prop(stopV, "Provider"), "vnavmesh") && !both.Calls.Contains("action:Navex.Move.Stop"));
+
+            // Stop only Navex when only Navex is running
+            currentPlan = 42;
+            vRunning = false;
+            both.Calls.Clear();
+            var stopN = InvokeMethod(bridge, "TryStop");
+            Check("dual-loaded TryStop stops only Navex when only Navex is running",
+                Equals(Prop(stopN, "Provider"), "navex") && !both.Calls.Contains("action:vnavmesh.Path.Stop"));
+
+            // Stop both when both are running
+            currentPlan = 43;
+            vRunning = true;
+            both.Calls.Clear();
+            var stopBoth = InvokeMethod(bridge, "TryStop");
+            Check("dual-loaded TryStop stops both providers when both are running",
+                Equals(Prop(stopBoth, "Provider"), "navex+vnavmesh") &&
+                both.Calls.Contains("action:Navex.Move.Stop") &&
+                both.Calls.Contains("action:vnavmesh.Path.Stop") &&
+                Equals(Prop(stopBoth, "PathRunningAfter"), false));
+
+            // Cross-provider idle guard
+            navReady = true;
+            vRunning = true;
+            currentPlan = 0;
+            var ownedCross = NewOwned(both);
+            var blocked = false;
+            try { InvokeMethod(ownedCross, "RequireIdle"); }
+            catch (TargetInvocationException ex) when (ex.InnerException?.GetType().Name == "ToolException") { blocked = true; }
+            Check("dual-loaded OwnedNavPath.RequireIdle refuses when the other plugin is moving", blocked);
+        }
+
+        // 4. Neither loaded
+        {
+            var empty = new FakeIpcEnv();
+            var bridge = NewBridge(empty);
+            var missing = InvokeMethod(bridge, "StartPathfind", dest, false);
+            Check("no-provider StartPathfind returns nav_ipc_missing",
+                Equals(Prop(missing, "Started"), false) && Equals(Prop(missing, "Reason"), "nav_ipc_missing"));
+            var missingStop = InvokeMethod(bridge, "TryStop");
+            Check("no-provider TryStop returns nav_stop_ipc_missing",
+                Equals(Prop(missingStop, "Available"), false) && Equals(Prop(missingStop, "Reason"), "nav_stop_ipc_missing"));
+            var ownedThrew = false;
+            try { NewOwned(empty); }
+            catch (TargetInvocationException ex) when (ex.InnerException?.GetType().Name == "ToolException") { ownedThrew = true; }
+            Check("no-provider OwnedNavPath throws ToolException", ownedThrew);
+        }
     }
 
     private static async Task<int> Main(string[] args)
@@ -465,6 +897,7 @@ internal static class Program
         var registry = Prop(plugin, "Registry");
         Check("Registry is present", registry is not null);
         CheckTravelWorkflow(plugin.GetType().Assembly);
+        await CheckNavigationProviders(dalamud, plugin.GetType().Assembly).ConfigureAwait(false);
 
         var tools = registry is null ? null : Prop(registry, "Tools") as IEnumerable;
         var toolNames = tools is null

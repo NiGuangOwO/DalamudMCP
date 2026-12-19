@@ -17,8 +17,8 @@ namespace DalamudMCP.Tools;
 /// movement only needs the transform, the zone and a couple of condition flags, so nothing below
 /// walks the object table.
 ///
-/// Movement itself is delegated to vnavmesh over IPC (<see cref="NavmeshBridge"/>); this file never
-/// pretends to pathfind on its own.
+/// Movement itself is delegated to Navex or vnavmesh over IPC (<see cref="NavmeshBridge"/>); this
+/// file never pretends to pathfind on its own.
 /// </summary>
 internal static class NavTools
 {
@@ -50,7 +50,8 @@ internal static class NavTools
             "move_to_position",
             "Move to position",
             "Walks to raw world coordinates, snapping the requested point onto the navigation mesh " +
-            "first. Reports the destination actually used and whether vnavmesh started a path.",
+            "first. Prefers Navex when available and ready, with vnavmesh fallback. Reports the " +
+            "destination actually used, provider, and whether pathfinding started.",
             Json.Schema(
                 ("x", "number", "World X in yalms (east is +X)", true),
                 ("y", "number", "World Y in yalms (height)", true),
@@ -62,7 +63,7 @@ internal static class NavTools
         registry.Add(
             "stop_movement",
             "Stop movement",
-            "Cancels the active vnavmesh auto-move. Probes the known candidate stop entry points and " +
+            "Cancels the active Navex or vnavmesh auto-move. Probes the known candidate stop entry points and " +
             "reports which one existed; when none does it says so instead of claiming the walk ended.",
             Json.Schema(),
             args => StopMovement(svc, args),
@@ -137,6 +138,12 @@ internal static class NavTools
             ["pathfindingStarted"] = outcome.Started,
         };
 
+        if (outcome.Provider is not null)
+            payload["provider"] = outcome.Provider;
+
+        if (outcome.PlanId is { } planId)
+            payload["planId"] = planId;
+
         var player = svc.ObjectTable.LocalPlayer;
         if (player is not null)
             payload["distance"] = Math.Round((double)NumericsVector3.Distance(player.Position, destination), 2);
@@ -145,10 +152,10 @@ internal static class NavTools
         {
             payload["reason"] = outcome.Reason;
 
-            if (outcome.Reason == "vnavmesh_ipc_missing")
+            if (outcome.Reason is "nav_ipc_missing" or "vnavmesh_ipc_missing")
                 throw new ToolException(
-                    "the vnavmesh plugin is not available over IPC, so movement cannot be started. " +
-                    "Install and load vnavmesh to use movement tools.");
+                    "neither Navex nor vnavmesh is available over IPC, so movement cannot be started. " +
+                    "Install and load Navex or vnavmesh to use movement tools.");
         }
 
         return payload;
@@ -168,6 +175,7 @@ internal static class NavTools
 
         if (outcome.Available)
         {
+            if (outcome.Provider is not null) payload["provider"] = outcome.Provider;
             payload["ipcName"] = outcome.IpcName;
             payload["invokedAs"] = outcome.Mode;
 
@@ -180,8 +188,8 @@ internal static class NavTools
         {
             payload["reason"] = outcome.Reason;
             payload["detail"] =
-                "none of the probed vnavmesh stop entry points is registered, so the auto-move cannot be " +
-                "cancelled over IPC and the character may keep walking. Stop it from the vnavmesh window " +
+                "none of the probed Navex or vnavmesh stop entry points is registered, so the auto-move cannot be " +
+                "cancelled over IPC and the character may keep walking. Stop it from the navigation plugin window " +
                 "or by moving manually.";
             var probed = new JArray();
             foreach (var candidate in NavmeshBridge.StopCandidates) probed.Add(candidate);

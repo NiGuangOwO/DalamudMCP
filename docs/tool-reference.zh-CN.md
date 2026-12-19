@@ -208,16 +208,16 @@ FFXIVClientStructs 静态地址解析器尚未初始化时，相关工具返回�
 
 ### 移动（可变更）
 
-自动移动通过 [vnavmesh](https://github.com/awgil/ffxiv_navmesh) 的 IPC 接口调用导航网格。
-相关插件未安装或未加载时返回错误。调用前可通过 `get_game_objects` 确定目标 ID 或名称。
+自动移动通过 [Navex](https://github.com/AtmoOmen/Navex) 或 [vnavmesh](https://github.com/awgil/ffxiv_navmesh) 的 IPC 接口调用导航网格（两者同时加载且就绪时优先使用 Navex）。
+相关插件均未安装或未加载时返回错误。调用前可通过 `get_game_objects` 确定目标 ID 或名称。
 
 | 工具 | 描述 | 关键参数 |
 | --- | --- | --- |
 | `move_to_entity` | 将目标对象位置投影至导航网格并开始自动移动。 | `gameObjectId`（必需，十进制或 `0x` 十六进制）、`allowFlight` |
 | `move_to_nearby_targetable_object` | 找到名称包含给定文本的最近可选中对象并开始向其自动移动。除非设置 `includePlayers`，玩家角色会被跳过。 | `name`（必需）、`maxDistance`（默认 30）、`includePlayers`、`allowFlight` |
-| `move_to_position` | 将世界坐标投影至导航网格再开始自动移动；返回实际目标位置、是否发生投影偏移及寻路是否启动。 | `x`、`y`、`z`（必需，yalms）、`allowFlight` |
-| `move_and_wait` | 使用有期限的 vnavmesh 路径，野外较远时优先上坐骑飞行，按实际距离确认到达，只清理本次路径。精确 NPC 目标默认要求落地并下坐骑。 | `expectedTerritoryId`、`position` 或 `gameObjectId`＋`expectedBaseId`、`mode`、`arrivalRadius`、`dismountOnArrival`、`timeoutMs`、`dryRun` |
-| `stop_movement` | 发现并调用可用的 vnavmesh 停止入口；入口不存在时返回检查过的名称并提示移动可能继续，不宣称已经停止。 | 无 |
+| `move_to_position` | 将世界坐标投影至导航网格再开始自动移动；返回实际目标位置、是否发生投影偏移、寻路提供方（`navex` 或 `vnavmesh`）及寻路是否启动。 | `x`、`y`、`z`（必需，yalms）、`allowFlight` |
+| `move_and_wait` | 使用有期限的 Navex 或 vnavmesh 路径，野外较远时优先上坐骑飞行，按实际距离确认到达，只清理本次路径。精确 NPC 目标默认要求落地并下坐骑。 | `expectedTerritoryId`、`position` 或 `gameObjectId`＋`expectedBaseId`、`mode`、`arrivalRadius`、`dismountOnArrival`、`timeoutMs`、`dryRun` |
+| `stop_movement` | 发现并调用可用的 Navex 或 vnavmesh 停止入口；入口不存在时返回检查过的名称并提示移动可能继续，不宣称已经停止。 | 无 |
 
 ### 出行（可变更）
 

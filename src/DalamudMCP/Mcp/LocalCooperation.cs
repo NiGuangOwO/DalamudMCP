@@ -45,7 +45,7 @@ internal static class LocalCooperation
         registry.AddAsync("move_local_clients_and_wait", "Move local clients and verify every arrival",
             "Preflight every explicitly selected character and destination before starting any movement. " +
             "Multiple participants must be in the same local party, world and territory instance. " +
-            "Runs controlled vnavmesh travel in parallel through each client's move_and_wait workflow. " +
+            "Runs controlled Navex or vnavmesh travel in parallel through each client's move_and_wait workflow. " +
             "Every participant must allow mutating tools. Defaults to dry-run. Review per-client results and do not replay an ambiguous submission.",
             schema, async args =>
             {
