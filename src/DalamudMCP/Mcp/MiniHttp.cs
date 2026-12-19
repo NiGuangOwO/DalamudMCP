@@ -205,12 +205,16 @@ public sealed class MiniHttpServer : IDisposable
 
     private readonly Func<HttpContext, Task<bool>> handler;
     private readonly Action<string> log;
-    private readonly SemaphoreSlim connectionSlots = new(MaxConnections, MaxConnections);
+    private int activeConnectionCount;
+    private int disposed;
     private readonly object clientsLock = new();
     private readonly HashSet<TcpClient> activeClients = new();
+    private readonly HashSet<Task> activeTasks = new();
     private CancellationTokenSource runCts = new();
     private TcpListener? listener;
     private Task? acceptLoop;
+
+    internal Task DrainTask { get; private set; } = Task.CompletedTask;
 
     public MiniHttpServer(Func<HttpContext, Task<bool>> handler, Action<string> log)
     {
@@ -222,47 +226,107 @@ public sealed class MiniHttpServer : IDisposable
 
     public bool IsRunning => listener is not null;
 
+    private bool TryAcquireConnectionSlot()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref activeConnectionCount);
+            if (current >= MaxConnections) return false;
+            if (Interlocked.CompareExchange(ref activeConnectionCount, current + 1, current) == current) return true;
+        }
+    }
+
+    private static Task WhenIdle(Task? loop, Task[] tasks)
+    {
+        if (loop is null && tasks.Length == 0) return Task.CompletedTask;
+        if (loop is null) return Task.WhenAll(tasks);
+        if (tasks.Length == 0) return loop;
+        var all = new Task[tasks.Length + 1];
+        all[0] = loop;
+        Array.Copy(tasks, 0, all, 1, tasks.Length);
+        return Task.WhenAll(all);
+    }
+
+    private static void DisposeWhenIdle(CancellationTokenSource ctsToDispose, Task idle)
+    {
+        if (idle.IsCompleted)
+        {
+            try { ctsToDispose.Dispose(); } catch (ObjectDisposedException) { }
+            return;
+        }
+        _ = idle.ContinueWith(
+            static (_, state) =>
+            {
+                try { ((CancellationTokenSource)state!).Dispose(); } catch (ObjectDisposedException) { }
+            },
+            ctsToDispose,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
     public void Start(int port)
     {
-        if (listener is not null) return;
-
-        var oldCts = runCts;
-        runCts = new CancellationTokenSource();
-        try { oldCts.Dispose(); } catch { }
-
-        var l = new TcpListener(IPAddress.Loopback, port);
-        l.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
-        try { l.Start(64); }
-        catch
+        if (Volatile.Read(ref disposed) != 0) throw new ObjectDisposedException(nameof(MiniHttpServer));
+        CancellationTokenSource? oldCts;
+        Task idle;
+        TcpListener l;
+        CancellationToken token;
+        lock (clientsLock)
         {
-            l.Stop();
-            throw;
+            if (listener is not null) return;
+            oldCts = runCts;
+            idle = DrainTask;
+            runCts = new CancellationTokenSource();
+
+            l = new TcpListener(IPAddress.Loopback, port);
+            l.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
+            try { l.Start(64); }
+            catch
+            {
+                l.Stop();
+                runCts.Dispose();
+                runCts = oldCts;
+                throw;
+            }
+            listener = l;
+            Port = ((IPEndPoint)l.LocalEndpoint).Port;
+            token = runCts.Token;
+            var owner = l;
+            acceptLoop = Task.Run(() => AcceptLoopAsync(owner, token));
         }
-        listener = l;
-        Port = ((IPEndPoint)l.LocalEndpoint).Port;
-        var owner = l;
-        var token = runCts.Token;
-        acceptLoop = Task.Run(() => AcceptLoopAsync(owner, token));
+        DisposeWhenIdle(oldCts, idle);
         log($"listening on http://127.0.0.1:{Port}/");
     }
 
     public void Stop()
     {
-        var l = listener;
-        listener = null;
-        try { runCts.Cancel(); } catch { /* shutdown race */ }
+        TcpListener? l;
+        CancellationTokenSource ctsToCancel;
+        TcpClient[] snapshot;
+        Task? loop;
+        Task[] taskSnapshot;
+        Task idle;
+        lock (clientsLock)
+        {
+            l = listener;
+            listener = null;
+            ctsToCancel = runCts;
+            loop = acceptLoop;
+            acceptLoop = null;
+            snapshot = new TcpClient[activeClients.Count];
+            activeClients.CopyTo(snapshot);
+            activeClients.Clear();
+            taskSnapshot = new Task[activeTasks.Count];
+            activeTasks.CopyTo(taskSnapshot);
+            idle = WhenIdle(loop, taskSnapshot);
+            DrainTask = idle;
+        }
+        try { ctsToCancel.Cancel(); } catch { /* shutdown race */ }
         // TcpListener.Stop() closes the listening socket; the blocked accept in
         // AcceptLoopAsync then faults out (ObjectDisposedException / SocketException)
         // and the loop observes that its listener is no longer the current one.
         try { l?.Stop(); } catch { /* shutdown race */ }
-
-        TcpClient[] snapshot;
-        lock (clientsLock)
-        {
-            snapshot = new TcpClient[activeClients.Count];
-            activeClients.CopyTo(snapshot);
-            activeClients.Clear();
-        }
         foreach (var client in snapshot)
         {
             try { client.Dispose(); } catch { /* already gone */ }
@@ -293,13 +357,29 @@ public sealed class MiniHttpServer : IDisposable
                 continue;
             }
 
-            if (!connectionSlots.Wait(0))
+            if (!TryAcquireConnectionSlot())
             {
                 try { client.Dispose(); } catch { }
                 continue;
             }
-            lock (clientsLock) activeClients.Add(client);
-            _ = Task.Run(() => ServeClientAsync(client, ct), CancellationToken.None);
+            Task clientTask;
+            lock (clientsLock)
+            {
+                if (Volatile.Read(ref disposed) != 0 || ct.IsCancellationRequested || !ReferenceEquals(listener, owner))
+                {
+                    Interlocked.Decrement(ref activeConnectionCount);
+                    try { client.Dispose(); } catch { }
+                    break;
+                }
+                activeClients.Add(client);
+                clientTask = Task.Run(() => ServeClientAsync(client, ct), CancellationToken.None);
+                activeTasks.Add(clientTask);
+            }
+            _ = clientTask.ContinueWith(
+                t => { lock (clientsLock) activeTasks.Remove(t); },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
     }
 
@@ -419,7 +499,7 @@ public sealed class MiniHttpServer : IDisposable
         {
             lock (clientsLock) activeClients.Remove(client);
             try { client.Dispose(); } catch { /* already gone */ }
-            connectionSlots.Release();
+            Interlocked.Decrement(ref activeConnectionCount);
         }
     }
 
@@ -686,9 +766,12 @@ public sealed class MiniHttpServer : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         Stop();
-        try { runCts.Dispose(); } catch { /* already disposed */ }
-        connectionSlots.Dispose();
-        _ = acceptLoop;
+        var drain = DrainTask;
+        CancellationTokenSource ctsToDispose;
+        lock (clientsLock) ctsToDispose = runCts;
+        try { drain.Wait(150); } catch { /* shutting down; remaining tasks finish on cancellation */ }
+        DisposeWhenIdle(ctsToDispose, drain);
     }
 }

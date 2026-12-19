@@ -153,26 +153,22 @@ public sealed class McpServer : IDisposable
 
         private CancellationTokenSource? activeSse;
 
-        public CancellationToken BeginSse(CancellationToken serverToken)
+        public CancellationTokenSource BeginSse(CancellationToken serverToken)
         {
             var next = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
             var previous = Interlocked.Exchange(ref activeSse, next);
             if (previous is not null)
             {
-                try { previous.Cancel(); } catch { }
-                try { previous.Dispose(); } catch { }
+                // Signal cancellation only; the owning SSE coroutine disposes its own CTS in EndSse.
+                try { previous.Cancel(); } catch (ObjectDisposedException) { }
             }
-            return next.Token;
+            return next;
         }
 
-        public void EndSse(CancellationToken token)
+        public void EndSse(CancellationTokenSource current)
         {
-            var current = Volatile.Read(ref activeSse);
-            if (current is not null && current.Token == token &&
-                ReferenceEquals(Interlocked.CompareExchange(ref activeSse, null, current), current))
-            {
-                try { current.Dispose(); } catch { }
-            }
+            Interlocked.CompareExchange(ref activeSse, null, current);
+            try { current.Dispose(); } catch (ObjectDisposedException) { }
         }
 
         public void CancelSse()
@@ -180,8 +176,8 @@ public sealed class McpServer : IDisposable
             var previous = Interlocked.Exchange(ref activeSse, null);
             if (previous is not null)
             {
-                try { previous.Cancel(); } catch { }
-                try { previous.Dispose(); } catch { }
+                // Signal cancellation only; the owning SSE coroutine disposes its own CTS in EndSse.
+                try { previous.Cancel(); } catch (ObjectDisposedException) { }
             }
         }
     }
@@ -612,25 +608,28 @@ public sealed class McpServer : IDisposable
         // Returning false below closes the socket once the stream drains, so the
         // response head must not promise keep-alive.
         ctx.CloseAfterResponse = true;
-        var sseToken = session.BeginSse(cts.Token);
-        await ctx.BeginEventStreamAsync(ct: sseToken).ConfigureAwait(false);
+        var sse = session.BeginSse(cts.Token);
+        var sseStarted = false;
         try
         {
-            await PumpSessionSseAsync(ctx, session, sseToken).ConfigureAwait(false);
+            await ctx.BeginEventStreamAsync(ct: sse.Token).ConfigureAwait(false);
+            sseStarted = true;
+            await PumpSessionSseAsync(ctx, session, sse.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { /* server shutting down or superseded by newer GET */ }
         catch (IOException) { /* client disconnected */ }
         catch (ObjectDisposedException) { /* client disconnected */ }
         finally
         {
-            session.EndSse(sseToken);
+            session.EndSse(sse);
             // An SSE write has no application-level acknowledgement. If a client reconnects
             // without having fetched the new catalog, retain one invalidation for that session.
             var currentRevision = registry.CatalogRevision;
             lock (sessionLock)
                 if (notificationsEnabled && sessions.ContainsKey(session.Id) && session.Initialized &&
                     session.ListedCatalogRevision != currentRevision) QueueToolsChangedLocked(session);
-            await ctx.EndChunkedResponseAsync(CancellationToken.None).ConfigureAwait(false);
+            if (sseStarted)
+                await ctx.EndChunkedResponseAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
         return false;
@@ -1099,7 +1098,23 @@ public sealed class McpServer : IDisposable
         }
 
         http.Dispose();
-        try { cts.Dispose(); } catch { /* already disposed */ }
+        var drain = http.DrainTask;
+        if (drain.IsCompleted)
+        {
+            try { cts.Dispose(); } catch (ObjectDisposedException) { }
+        }
+        else
+        {
+            _ = drain.ContinueWith(
+                static (_, state) =>
+                {
+                    try { ((CancellationTokenSource)state!).Dispose(); } catch (ObjectDisposedException) { }
+                },
+                cts,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 }
 

@@ -491,9 +491,90 @@ public static class Program
         var healthAgain = await http2.GetAsync("/health");
         Check("health responds after restart", healthAgain.StatusCode == System.Net.HttpStatusCode.OK);
 
+        await VerifyDisposeWithActiveConnectionsAsync();
+
         Console.WriteLine();
         Console.WriteLine($"{checks - failures}/{checks} checks passed");
         return failures == 0 ? 0 : 1;
+    }
+
+    private static async Task VerifyDisposeWithActiveConnectionsAsync()
+    {
+        var unobserved = new List<Exception>();
+        EventHandler<UnobservedTaskExceptionEventArgs> onUnobserved = (_, e) =>
+        {
+            lock (unobserved) unobserved.Add(e.Exception);
+            e.SetObserved();
+        };
+        TaskScheduler.UnobservedTaskException += onUnobserved;
+        try
+        {
+            for (var round = 0; round < 5; round++)
+            {
+                var r = new ToolRegistry { AllowMutating = () => false };
+                var s = new McpServer(r, new InlineGameThread(), _ => { });
+                s.Start(0);
+                var addr = new Uri($"http://127.0.0.1:{s.Port}");
+                var clientTasks = new List<Task>();
+                using var handler = new SocketsHttpHandler { MaxConnectionsPerServer = 32 };
+                using var client = new HttpClient(handler) { BaseAddress = addr, Timeout = TimeSpan.FromSeconds(5) };
+
+                var init = await Post(client, "/mcp", Request("initialize", 1, new JObject
+                {
+                    ["protocolVersion"] = "2025-06-18",
+                    ["capabilities"] = new JObject(),
+                    ["clientInfo"] = new JObject { ["name"] = "dispose-test", ["version"] = "1" },
+                }), null);
+                var sid = init.Headers.TryGetValues("Mcp-Session-Id", out var values) ? values.FirstOrDefault() : null;
+                await init.Content.ReadAsStringAsync();
+
+                var sseReady = new List<Task>();
+                for (var i = 0; i < 4; i++)
+                {
+                    var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    sseReady.Add(opened.Task);
+                    clientTasks.Add(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using var req = new HttpRequestMessage(HttpMethod.Get, "/mcp");
+                            if (sid is not null) req.Headers.TryAddWithoutValidation("Mcp-Session-Id", sid);
+                            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+                            opened.TrySetResult();
+                            await using var stream = await resp.Content.ReadAsStreamAsync();
+                            var buf = new byte[1024];
+                            while (await stream.ReadAsync(buf) > 0) { }
+                        }
+                        catch { opened.TrySetResult(); }
+                    }));
+                }
+
+                // Also hold keep-alive connections open across Dispose.
+                for (var i = 0; i < 4; i++)
+                {
+                    await client.GetStringAsync("/health");
+                }
+
+                await Task.WhenAll(sseReady).WaitAsync(TimeSpan.FromSeconds(5));
+                s.Dispose();
+                await Task.WhenAll(clientTasks).WaitAsync(TimeSpan.FromSeconds(5));
+                Check($"dispose round {round + 1} cleared sessions with active SSE/keep-alive clients", s.ActiveSessions == 0);
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            List<Exception> seen;
+            lock (unobserved) seen = new List<Exception>(unobserved);
+            Check("dispose with active connections raises no unobserved exceptions",
+                seen.Count == 0,
+                seen.Count == 0 ? string.Empty : string.Join(" | ", seen.Select(e => e.ToString())));
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= onUnobserved;
+        }
     }
 
     // ------------------------------------------------------------------ helpers
