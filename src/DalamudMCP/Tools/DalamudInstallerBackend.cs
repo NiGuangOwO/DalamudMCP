@@ -13,15 +13,26 @@ namespace DalamudMCP.Tools;
 /// <summary>Shape-checked bridge to the installed managed installer. No native pointers or target-plugin code.</summary>
 internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
 {
+    private sealed record RepoSchema(
+        string ConfigListProperty,
+        Type SettingsType,
+        bool HasMainRepo,
+        bool HasIsThirdParty,
+        bool HasLastSuccessfulRefresh,
+        bool HasAddPresetThirdRepos,
+        FieldInfo? PresetReposField);
+
     private const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
     private readonly Func<Func<object?>, Task<object?>> dispatch;
     private readonly Assembly sdk;
     private object? manager;
     private object? configuration;
     private object? profileManager;
+    private RepoSchema? schema;
     private Assembly Sdk => sdk;
     private object Manager { get { Bind(); return manager!; } }
     private object Configuration { get { Bind(); return configuration!; } }
+    private RepoSchema Schema { get { Bind(); return schema!; } }
 
     public DalamudInstallerBackend(GameServices services)
     {
@@ -35,41 +46,99 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
 
     private void Bind()
     {
-        if (manager is not null && configuration is not null) return;
-        ValidateShape(Sdk);
+        if (manager is not null && configuration is not null)
+        {
+            schema ??= ResolveFixtureSchema(Sdk, manager.GetType(), configuration.GetType());
+            return;
+        }
+        schema = ValidateAndResolveShape(Sdk);
         configuration = Service(Sdk, "Dalamud.Configuration.Internal.DalamudConfiguration");
         manager = Service(Sdk, "Dalamud.Plugin.Internal.PluginManager");
     }
 
-    internal static void ValidateShape(Assembly sdk)
+    internal static void ValidateShape(Assembly sdk) => _ = ValidateAndResolveShape(sdk);
+
+    private static RepoSchema ResolveFixtureSchema(Assembly sdk, Type managerType, Type configType)
+    {
+        var listProp = configType.GetProperty("RepoList", All) ?? configType.GetProperty("ThirdRepoList", All)
+            ?? throw new ToolException("unsupported Dalamud: missing DalamudConfiguration.RepoList/ThirdRepoList");
+        var repoElem = managerType.GetProperty("Repos", All)?.PropertyType.GetGenericArguments().FirstOrDefault();
+        var settingsType = ResolveSettingsType(sdk, listProp);
+        var hasMainRepo = managerType.GetProperty("MainRepo", All) is not null;
+        var hasIsThirdParty = repoElem?.GetProperty("IsThirdParty", All) is not null;
+        if (hasMainRepo != hasIsThirdParty)
+            throw new ToolException("unsupported Dalamud: inconsistent MainRepo/IsThirdParty repository model");
+        var hasLastSuccessfulRefresh = repoElem?.GetProperty("LastSuccessfulRefresh", All) is not null;
+        var hasAddPresetThirdRepos = configType.GetProperty("AddPresetThirdRepos", All) is not null;
+        var sdkRepoType = sdk.GetType("Dalamud.Plugin.Internal.Types.PluginRepository");
+        var presetReposField = repoElem?.GetField("PresetRepos", All);
+        if (presetReposField is null && (hasAddPresetThirdRepos || repoElem == sdkRepoType))
+            presetReposField = sdkRepoType?.GetField("PresetRepos", All);
+        if (presetReposField is not null && !typeof(IEnumerable<string>).IsAssignableFrom(presetReposField.FieldType))
+            throw new ToolException("unsupported Dalamud repository presets");
+        if (hasAddPresetThirdRepos && presetReposField is null)
+            throw new ToolException("unsupported Dalamud repository presets");
+        return new RepoSchema(listProp.Name, settingsType, hasMainRepo, hasIsThirdParty, hasLastSuccessfulRefresh, hasAddPresetThirdRepos, presetReposField);
+    }
+
+    private static Type ResolveSettingsType(Assembly sdk, PropertyInfo listProp)
+    {
+        var elem = listProp.PropertyType.IsGenericType ? listProp.PropertyType.GetGenericArguments().FirstOrDefault() : null;
+        var settings = elem is not null && elem != typeof(object)
+            ? elem
+            : sdk.GetType("Dalamud.Configuration.Internal.PluginRepoSettings")
+              ?? sdk.GetType("Dalamud.Configuration.ThirdPartyRepoSettings")
+              ?? throw new ToolException("unsupported Dalamud: missing PluginRepoSettings/ThirdPartyRepoSettings");
+        foreach (var name in new[] { "Url", "IsEnabled" })
+            if (!RequireProperty(settings, name).CanWrite) throw new ToolException("unsupported repository settings: " + name);
+        if (settings.GetConstructor(Type.EmptyTypes) is null)
+            throw new ToolException("unsupported Dalamud repository settings/presets");
+        return settings;
+    }
+
+    private static RepoSchema ValidateAndResolveShape(Assembly sdk)
     {
         Type T(string name) => sdk.GetType(name) ?? throw new ToolException("unsupported Dalamud: missing " + name);
         var manager = T("Dalamud.Plugin.Internal.PluginManager");
         var config = T("Dalamud.Configuration.Internal.DalamudConfiguration");
         var repo = T("Dalamud.Plugin.Internal.Types.PluginRepository");
-        var settings = T("Dalamud.Configuration.ThirdPartyRepoSettings");
         var remote = T("Dalamud.Plugin.Internal.Types.Manifest.RemotePluginManifest");
         var local = T("Dalamud.Plugin.Internal.Types.LocalPlugin");
         var disposal = T("Dalamud.Plugin.Internal.Types.PluginLoaderDisposalMode");
+        var listProp = config.GetProperty("RepoList", All) ?? config.GetProperty("ThirdRepoList", All)
+            ?? throw new ToolException("unsupported Dalamud: missing DalamudConfiguration.RepoList/ThirdRepoList");
+        var settings = ResolveSettingsType(sdk, listProp);
+        var hasMainRepo = manager.GetProperty("MainRepo", All) is not null;
+        var hasIsThirdParty = repo.GetProperty("IsThirdParty", All) is not null;
+        if (hasMainRepo != hasIsThirdParty)
+            throw new ToolException("unsupported Dalamud: inconsistent MainRepo/IsThirdParty repository model");
+        var hasLastSuccessfulRefresh = repo.GetProperty("LastSuccessfulRefresh", All) is not null;
+        var hasAddPresetThirdRepos = config.GetProperty("AddPresetThirdRepos", All) is not null;
+        var presetReposField = repo.GetField("PresetRepos", All);
+        if (presetReposField is not null && !typeof(IEnumerable<string>).IsAssignableFrom(presetReposField.FieldType))
+            throw new ToolException("unsupported Dalamud repository presets");
+        if (hasAddPresetThirdRepos && presetReposField is null)
+            throw new ToolException("unsupported Dalamud repository presets");
+        var loadReason = T("Dalamud.Plugin.PluginLoadReason");
         RequireMethod(manager, "SetPluginReposFromConfigAsync", typeof(Task), typeof(bool));
-        RequireMethod(manager, "InstallPluginAsync", typeof(Task<>).MakeGenericType(local), remote, typeof(bool), typeof(PluginLoadReason));
+        RequireMethod(manager, "InstallPluginAsync", typeof(Task<>).MakeGenericType(local), remote, typeof(bool), loadReason);
         RequireMethod(manager, "RemovePlugin", typeof(void), local);
         RequireMethod(local, "UnloadAsync", typeof(Task), disposal);
         RequireMethod(local, "ScheduleDeletion", typeof(void), typeof(bool));
         RequireMethod(config, "QueueSave", typeof(void));
-        foreach (var name in new[] { "InstalledPlugins", "AvailablePlugins", "Repos", "MainRepo", "PluginsReady", "SafeMode", "DalamudApiLevel" }) RequireProperty(manager, name);
-        foreach (var name in new[] { "ThirdRepoList", "AddPresetThirdRepos", "DoPluginTest" }) RequireProperty(config, name);
-        foreach (var name in new[] { "PluginMasterUrl", "IsThirdParty", "IsEnabled", "State", "LastSuccessfulRefresh" }) RequireProperty(repo, name);
-        foreach (var name in new[] { "Url", "IsEnabled" })
-            if (!RequireProperty(settings, name).CanWrite) throw new ToolException("unsupported repository settings: " + name);
-        if (settings.GetConstructor(Type.EmptyTypes) is null || repo.GetField("PresetRepos", All)?.FieldType != typeof(HashSet<string>))
-            throw new ToolException("unsupported Dalamud repository settings/presets");
+        foreach (var name in new[] { "InstalledPlugins", "AvailablePlugins", "Repos", "PluginsReady", "SafeMode", "DalamudApiLevel" }) RequireProperty(manager, name);
+        if (hasMainRepo) RequireProperty(manager, "MainRepo");
+        RequireProperty(config, "DoPluginTest");
+        foreach (var name in new[] { "PluginMasterUrl", "IsEnabled", "State" }) RequireProperty(repo, name);
+        if (hasIsThirdParty) RequireProperty(repo, "IsThirdParty");
+        if (hasLastSuccessfulRefresh) RequireProperty(repo, "LastSuccessfulRefresh");
         foreach (var name in new[] { "InternalName", "Name", "AssemblyVersion", "TestingAssemblyVersion", "DalamudApiLevel", "TestingDalamudApiLevel", "IsTestingExclusive", "SourceRepo" }) RequireProperty(remote, name);
         foreach (var name in new[] { "InternalName", "EffectiveVersion", "IsLoaded", "IsDev", "State", "Manifest", "HasEverStartedLoad" }) RequireProperty(local, name);
         var manifest = RequireProperty(local, "Manifest").PropertyType;
         if (manifest.GetProperty("ScheduledForDeletion") is null) throw new ToolException("unsupported local manifest deletion state");
         if (manifest.GetProperty("InstalledFromUrl") is null) throw new ToolException("unsupported local manifest source state");
         _ = Enum.Parse(disposal, "WaitBeforeDispose");
+        return new RepoSchema(listProp.Name, settings, hasMainRepo, hasIsThirdParty, hasLastSuccessfulRefresh, hasAddPresetThirdRepos, presetReposField);
     }
 
     private static PropertyInfo RequireProperty(Type type, string name) => type.GetProperty(name, All)
@@ -114,40 +183,61 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
         if (result.Length > max) throw new ToolException(name + " exceeds bounded installer scan; no partial mutation performed");
         return result;
     }
-    private bool Preset(string url) => Get(Configuration, "AddPresetThirdRepos") is true &&
-        ((IEnumerable)Sdk.GetType("Dalamud.Plugin.Internal.Types.PluginRepository")!.GetField("PresetRepos", All)!.GetValue(null)!)
-        .Cast<string>().Any(p => PluginInstallerTools.SameUrl(p, url));
+    private bool IsInPresetList(string url) =>
+        Schema.PresetReposField?.GetValue(null) is IEnumerable<string> presets &&
+        presets.Any(p => PluginInstallerTools.SameUrl(p, url));
+
+    private bool IsProtectedPreset(string url) =>
+        Schema.HasAddPresetThirdRepos && Get(Configuration, "AddPresetThirdRepos") is true && IsInPresetList(url);
 
     public IReadOnlyList<JObject> Repositories()
     {
         var runtime = Items(Manager, "Repos", 512);
-        var configured = Items(Configuration, "ThirdRepoList", 512);
+        var configured = Items(Configuration, Schema.ConfigListProperty, 512);
         var rows = new List<JObject>();
-        foreach (var repo in runtime.Where(p => Get(p, "IsThirdParty") is false)) rows.Add(RepoRow(String(repo, "PluginMasterUrl")!, null, repo, true));
-        foreach (var setting in configured)
+        if (Schema.HasIsThirdParty)
         {
-            var url = String(setting, "Url") ?? "";
-            var matches = runtime.Where(p => PluginInstallerTools.SameUrl(String(p, "PluginMasterUrl"), url)).ToArray();
-            var row = RepoRow(url, setting, matches.FirstOrDefault(), false);
-            row["duplicateConfiguredEntries"] = configured.Count(p => PluginInstallerTools.SameUrl(String(p, "Url"), url));
-            rows.Add(row);
+            foreach (var repo in runtime.Where(p => Get(p, "IsThirdParty") is false)) rows.Add(RepoRow(String(repo, "PluginMasterUrl")!, null, repo, true));
+            foreach (var setting in configured)
+            {
+                var url = String(setting, "Url") ?? "";
+                var matches = runtime.Where(p => PluginInstallerTools.SameUrl(String(p, "PluginMasterUrl"), url)).ToArray();
+                var row = RepoRow(url, setting, matches.FirstOrDefault(), false);
+                row["duplicateConfiguredEntries"] = configured.Count(p => PluginInstallerTools.SameUrl(String(p, "Url"), url));
+                rows.Add(row);
+            }
+            foreach (var repo in runtime.Where(p => Get(p, "IsThirdParty") is true &&
+                !configured.Any(c => PluginInstallerTools.SameUrl(String(c, "Url"), String(p, "PluginMasterUrl")))))
+                rows.Add(RepoRow(String(repo, "PluginMasterUrl")!, null, repo, false));
         }
-        foreach (var repo in runtime.Where(p => Get(p, "IsThirdParty") is true &&
-            !configured.Any(c => PluginInstallerTools.SameUrl(String(c, "Url"), String(p, "PluginMasterUrl")))))
-            rows.Add(RepoRow(String(repo, "PluginMasterUrl")!, null, repo, false));
+        else
+        {
+            foreach (var setting in configured)
+            {
+                var url = String(setting, "Url") ?? "";
+                var matches = runtime.Where(p => PluginInstallerTools.SameUrl(String(p, "PluginMasterUrl"), url)).ToArray();
+                var row = RepoRow(url, setting, matches.FirstOrDefault(), false);
+                row["duplicateConfiguredEntries"] = configured.Count(p => PluginInstallerTools.SameUrl(String(p, "Url"), url));
+                rows.Add(row);
+            }
+            foreach (var repo in runtime.Where(p =>
+                !configured.Any(c => PluginInstallerTools.SameUrl(String(c, "Url"), String(p, "PluginMasterUrl")))))
+                rows.Add(RepoRow(String(repo, "PluginMasterUrl")!, null, repo, false));
+        }
         return rows.OrderBy(p => p.Value<string>("url"), StringComparer.Ordinal).ToArray();
     }
 
     private JObject RepoRow(string url, object? setting, object? runtime, bool main)
     {
-        var preset = !main && Preset(url);
+        var protectedPreset = !main && IsProtectedPreset(url);
+        var preset = !main && (Schema.HasAddPresetThirdRepos ? protectedPreset : IsInPresetList(url));
         var configuredEnabled = setting is null ? (bool?)null : Get(setting, "IsEnabled") as bool?;
         var effective = runtime is not null && Get(runtime, "IsEnabled") is true;
         return new JObject { ["url"] = url, ["isMain"] = main, ["isPreset"] = preset, ["configured"] = setting is not null,
-            ["enabled"] = configuredEnabled, ["effectiveEnabled"] = effective, ["canManage"] = !main && !preset,
+            ["enabled"] = configuredEnabled, ["effectiveEnabled"] = effective, ["canManage"] = !main && !protectedPreset,
             ["configurationMatchesRuntime"] = setting is null || configuredEnabled == effective,
             ["state"] = runtime is null ? "NotActive" : String(runtime, "State"),
-            ["lastSuccessfulRefresh"] = runtime is null ? null : JToken.FromObject(Get(runtime, "LastSuccessfulRefresh") ?? (object)JValue.CreateNull()) };
+            ["lastSuccessfulRefresh"] = runtime is null || !Schema.HasLastSuccessfulRefresh ? null : JToken.FromObject(Get(runtime, "LastSuccessfulRefresh") ?? (object)JValue.CreateNull()) };
     }
 
     public IReadOnlyList<JObject> Available()
@@ -186,17 +276,18 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
             if (kind != "refresh_repositories")
             {
                 var url = args.Value<string>("url")!;
-                var main = Get(Manager, "MainRepo")!;
-                if (PluginInstallerTools.SameUrl(String(main, "PluginMasterUrl"), url) || Preset(url))
+                var isMain = Schema.HasMainRepo && Get(Manager, "MainRepo") is { } main &&
+                    PluginInstallerTools.SameUrl(String(main, "PluginMasterUrl"), url);
+                if (isMain || IsProtectedPreset(url))
                     throw new ToolException("main/automatically enabled preset repository is protected; see list_plugin_repositories");
-                if (Get(Configuration, "ThirdRepoList") is not IList list) throw new ToolException("unsupported third-party repository collection");
-                var matches = Items(Configuration, "ThirdRepoList", 512).Where(p => PluginInstallerTools.SameUrl(String(p, "Url"), url)).ToArray();
+                if (Get(Configuration, Schema.ConfigListProperty) is not IList list) throw new ToolException("unsupported third-party repository collection");
+                var matches = Items(Configuration, Schema.ConfigListProperty, 512).Where(p => PluginInstallerTools.SameUrl(String(p, "Url"), url)).ToArray();
                 if (matches.Length > 1) throw new ToolException("duplicate repository entries; resolve in Dalamud settings first");
                 if (kind == "add_repository")
                 {
                     if (matches.Length != 0) throw new ToolException("repository is already configured; use set_plugin_repository_enabled");
                     if (list.Count >= 512) throw new ToolException("third-party repository limit reached");
-                    var setting = Activator.CreateInstance(Sdk.GetType("Dalamud.Configuration.ThirdPartyRepoSettings")!)!;
+                    var setting = Activator.CreateInstance(Schema.SettingsType)!;
                     RequireProperty(setting.GetType(), "Url").SetValue(setting, url);
                     RequireProperty(setting.GetType(), "IsEnabled").SetValue(setting, args.Value<bool>("enabled"));
                     list.Add(setting); changed = true;
@@ -269,9 +360,11 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
                 throw new ToolException("installation task ended without the expected installed identity/version; inspect plugin_list and logs");
             var plugin = plugins[0];
             var manifest = Get(plugin, "Manifest")!;
-            var thirdParty = !PluginInstallerTools.SameUrl(String(Get(Manager, "MainRepo")!, "PluginMasterUrl"), url);
+            var isOfficialMain = Schema.HasMainRepo && Get(Manager, "MainRepo") is { } mainRepo &&
+                PluginInstallerTools.SameUrl(String(mainRepo, "PluginMasterUrl"), url);
             var origin = String(manifest, "InstalledFromUrl");
-            if (thirdParty ? !PluginInstallerTools.SameUrl(origin, url) : origin != "OFFICIAL") throw new ToolException("installed source does not match requested repository");
+            if (isOfficialMain ? origin != "OFFICIAL" : !PluginInstallerTools.SameUrl(origin, url))
+                throw new ToolException("installed source does not match requested repository");
             return new JObject { ["internalName"] = name, ["version"] = version, ["repositoryUrl"] = url,
                 ["installed"] = true, ["isLoaded"] = Get(plugin, "IsLoaded") is true, ["state"] = String(plugin, "State"),
                 ["testing"] = testing, ["stateVerified"] = true };

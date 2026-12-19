@@ -101,6 +101,7 @@ jobs:
             @{ Project = 'tests/PluginLoadTest'; Extra = @('-p:Platform=x64', '--', 'src/DalamudMCP/bin/x64/Release/DalamudMCP.dll') },
             @{ Project = 'tests/LoadabilityCheck'; Extra = @('-p:Platform=x64', '--', 'src/DalamudMCP/bin/x64/Release/DalamudMCP.dll', $dalamud) },
             @{ Project = 'tests/DevPluginTest'; Extra = @() },
+            @{ Project = 'tests/PluginInstallerTest'; Extra = @() },
             @{ Project = 'tests/DalamudLogTest'; Extra = @() },
             @{ Project = 'tests/ChatInputTest'; Extra = @() },
             @{ Project = 'tests/IpcArgumentTest'; Extra = @() },

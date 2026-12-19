@@ -1,19 +1,25 @@
 using System.Reflection;
+using System.Runtime.Loader;
 using DalamudMCP.Mcp;
 using DalamudMCP.Tools;
 using Newtonsoft.Json.Linq;
 
-var sdkPath = new[] {
+var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+var sdkCandidates = new[] {
     Environment.GetEnvironmentVariable("DALAMUD_HOME"),
-    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncherCN", "addon", "Hooks", "dev"),
-    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncher", "addon", "Hooks", "dev"),
-}.First(d => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "Dalamud.dll")))!;
+    Path.Combine(appData, "XIVLauncherCN", "addon", "Hooks", "dev"),
+    Path.Combine(appData, "XIVLauncher", "addon", "Hooks", "dev"),
+}.Where(d => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "Dalamud.dll")))
+ .Select(d => Path.GetFullPath(d!))
+ .Distinct(StringComparer.OrdinalIgnoreCase)
+ .ToArray();
+var sdkPath = sdkCandidates[0];
 AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
 {
     var candidate = Path.Combine(sdkPath, new AssemblyName(e.Name).Name + ".dll");
     return File.Exists(candidate) ? Assembly.LoadFrom(candidate) : null;
 };
-await Tests.Run(Assembly.LoadFrom(Path.Combine(sdkPath, "Dalamud.dll")));
+await Tests.Run(Assembly.LoadFrom(Path.Combine(sdkPath, "Dalamud.dll")), sdkCandidates);
 
 internal static class Tests
 {
@@ -43,11 +49,38 @@ internal static class Tests
         throw new Exception("operation did not finish");
     }
 
-    internal static async Task Run(Assembly sdk)
+    private static void ValidateOtherSdkShapes(string[] sdkCandidates)
+    {
+        // Validate every installed SDK (e.g. both CN and Global on developer machines).
+        // Skip the primary SDK already validated in the default ALC to avoid duplicate loads.
+        foreach (var dir in sdkCandidates.Skip(1))
+        {
+            var alc = new AssemblyLoadContext("SdkShape-" + Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(dir)))), isCollectible: true);
+            alc.Resolving += (ctx, name) =>
+            {
+                var candidate = Path.Combine(dir, name.Name + ".dll");
+                return File.Exists(candidate) ? ctx.LoadFromAssemblyPath(candidate) : null;
+            };
+            try
+            {
+                var otherSdk = alc.LoadFromAssemblyPath(Path.Combine(dir, "Dalamud.dll"));
+                DalamudInstallerBackend.ValidateShape(otherSdk);
+                DalamudInstallerBackend.ValidateDisableShape(otherSdk);
+                Check(true, "secondary installed SDK shape validated: " + dir);
+            }
+            finally
+            {
+                alc.Unload();
+            }
+        }
+    }
+
+    internal static async Task Run(Assembly sdk, string[] sdkCandidates)
     {
         DalamudInstallerBackend.ValidateShape(sdk);
         DalamudInstallerBackend.ValidateDisableShape(sdk);
         Check(true, "all reflected installer signatures match the installed SDK");
+        ValidateOtherSdkShapes(sdkCandidates);
         var unavailable = new DalamudInstallerBackend(new DalamudMCP.GameServices());
         await Reject(() => { unavailable.Repositories(); return Task.CompletedTask; }, "unavailable SDK services refuse without blocking the framework");
         var gate = false;
@@ -100,9 +133,7 @@ internal static class Tests
         Check(Configuration.Enabled(config.ThirdRepoList[0]), "enable restores configured repository");
         await Reject(() => backend.Execute("remove_repository", new JObject { ["url"] = manager.MainRepo.PluginMasterUrl }, allow), "main repository protected");
         config.AddPresetThirdRepos = true;
-        var repoType = sdk.GetType("Dalamud.Plugin.Internal.Types.PluginRepository")!;
-        var presets = (IEnumerable<string>)repoType.GetField("PresetRepos", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(null)!;
-        await Reject(() => backend.Execute("add_repository", new JObject { ["url"] = presets.First(), ["enabled"] = false }, allow), "automatic preset protected rather than falsely disabled");
+        await Reject(() => backend.Execute("add_repository", new JObject { ["url"] = Repo.PresetRepos.First(), ["enabled"] = false }, allow), "automatic preset protected rather than falsely disabled");
         config.AddPresetThirdRepos = false;
 
         var manifest = new Remote { InternalName = "Probe", SourceRepo = manager.Repos.Single(r => r.PluginMasterUrl == Url) };
@@ -171,9 +202,71 @@ internal static class Tests
         await backend.Execute("remove_repository", new JObject { ["url"] = Url }, allow);
         Check(config.ThirdRepoList.Count == 0, "remove deletes only selected repository entry");
         Check(dispatches > 10, "asynchronous phases return through framework dispatcher");
+
+        // —— Global Dalamud model: MainRepo + IsThirdParty + ThirdRepoList; no AddPresetThirdRepos/LastSuccessfulRefresh/PresetRepos ——
+        var globalConfig = new GlobalConfiguration();
+        var globalManager = new GlobalManager { Config = globalConfig };
+        var globalBackend = new DalamudInstallerBackend(sdk, globalManager, globalConfig, action => Task.FromResult(action()));
+        var globalRows = globalBackend.Repositories();
+        Check(globalRows.Single(r => r.Value<bool>("isMain")).Value<bool>("canManage") is false &&
+              globalRows.All(r => r["lastSuccessfulRefresh"]!.Type == JTokenType.Null && r.Value<bool>("isPreset") is false),
+            "global model lists main repository as protected without preset or refresh timestamp");
+        await Reject(() => globalBackend.Execute("remove_repository", new JObject { ["url"] = globalManager.MainRepo.PluginMasterUrl }, allow),
+            "global model protects MainRepo");
+        var globalAdd = await globalBackend.Execute("add_repository", new JObject { ["url"] = Url, ["enabled"] = true }, allow);
+        Check(globalConfig.ThirdRepoList.Count == 1 && globalConfig.SaveCount == 1 && globalAdd.Value<bool>("stateVerified"),
+            "global model adds repository to ThirdRepoList");
+        await globalBackend.Execute("set_repository_enabled", new JObject { ["url"] = Url, ["enabled"] = false }, allow);
+        Check(!globalBackend.Repositories().Single(r => r.Value<string>("url") == Url).Value<bool>("effectiveEnabled"),
+            "global model disables repository");
+        var mainManifest = new GlobalRemote { InternalName = "OfficialProbe", SourceRepo = globalManager.MainRepo };
+        globalManager.AvailablePlugins.Add(mainManifest);
+        var officialInstall = await globalBackend.Execute("install", new JObject {
+            ["internalName"] = "OfficialProbe", ["repositoryUrl"] = globalManager.MainRepo.PluginMasterUrl, ["expectedVersion"] = "1.2.3.4", ["testing"] = false
+        }, allow);
+        Check(officialInstall.Value<bool>("installed") && officialInstall.Value<bool>("stateVerified"),
+            "global model verifies OFFICIAL origin for MainRepo installs");
+        await globalBackend.Execute("remove_repository", new JObject { ["url"] = Url }, allow);
+        Check(globalConfig.ThirdRepoList.Count == 0, "global model removes repository from ThirdRepoList");
+
+        // —— CN unified RepoList model: RepoList + LastSuccessfulRefresh + IReadOnlyList<string> PresetRepos; no MainRepo/IsThirdParty/AddPresetThirdRepos ——
+        var cnConfig = new CnConfiguration();
+        var cnManager = new CnManager();
+        var cnProfiles = new FakeProfiles();
+        var cnBackend = new DalamudInstallerBackend(sdk, cnManager, cnConfig, action => Task.FromResult(action()), cnProfiles);
+        var presetUrl = CnRepo.PresetRepos[0];
+        cnConfig.RepoList.Add(new CnRepoSetting { Url = presetUrl, IsEnabled = true });
+        cnManager.Config = cnConfig;
+        await cnManager.SetPluginReposFromConfigAsync(false);
+        var presetRow = cnBackend.Repositories().Single(r => r.Value<string>("url") == presetUrl);
+        Check(presetRow.Value<bool>("isPreset") && presetRow.Value<bool>("canManage") && !presetRow.Value<bool>("isMain") &&
+              presetRow["lastSuccessfulRefresh"]!.Type != JTokenType.Null,
+            "CN unified model marks PresetRepos as informational and manageable with refresh timestamp");
+        await cnBackend.Execute("set_repository_enabled", new JObject { ["url"] = presetUrl, ["enabled"] = false }, allow);
+        Check(!cnBackend.Repositories().Single(r => r.Value<string>("url") == presetUrl).Value<bool>("effectiveEnabled"),
+            "CN unified model can toggle a preset repository in RepoList");
+        await cnBackend.Execute("add_repository", new JObject { ["url"] = Url, ["enabled"] = true }, allow);
+        Check(cnConfig.RepoList.Count == 2 && cnConfig.SaveCount == 2,
+            "CN unified model adds repository to RepoList");
+        var cnManifest = new CnRemote { InternalName = "CnProbe", SourceRepo = cnManager.Repos.Single(r => r.PluginMasterUrl == Url) };
+        cnManager.AvailablePlugins.Add(cnManifest);
+        var cnInstall = await cnBackend.Execute("install", new JObject {
+            ["internalName"] = "CnProbe", ["repositoryUrl"] = Url, ["expectedVersion"] = "1.2.3.4", ["testing"] = false
+        }, allow);
+        Check(cnInstall.Value<bool>("installed") && cnInstall.Value<bool>("stateVerified"),
+            "CN unified model verifies PluginMasterUrl origin instead of OFFICIAL");
+        var cnLocal = cnManager.InstalledPlugins.Single();
+        cnProfiles.DefaultProfile.States[cnLocal.EffectiveWorkingPluginId] = true;
+        cnLocal.Wanted = () => cnProfiles.DefaultProfile.WantsPlugin(cnLocal.EffectiveWorkingPluginId) is true;
+        var cnDisable = await cnBackend.Execute("disable", new JObject { ["internalName"] = "CnProbe", ["expectedVersion"] = "1.2.3.4" }, allow);
+        Check(cnDisable.Value<bool>("stateVerified") && !cnLocal.IsLoaded && !cnLocal.IsWantedByAnyProfile,
+            "CN unified model disables repository plugin cleanly");
+        await cnBackend.Execute("remove_repository", new JObject { ["url"] = Url }, allow);
+        Check(cnConfig.RepoList.Count == 1, "CN unified model removes repository from RepoList");
+
         tools.Dispose();
         await Reject(() => Call(registry, "refresh_plugin_repositories"), "disposed host refuses new installer operations");
-        Console.WriteLine($"{checks} installer checks passed (offline fixtures and installed SDK shape; no game installation).");
+        Console.WriteLine($"{checks} installer checks passed (offline fixtures and installed SDK shapes; no game installation).");
     }
 }
 
@@ -198,6 +291,7 @@ internal sealed class Configuration
 }
 internal sealed class Repo
 {
+    public static readonly HashSet<string> PresetRepos = new() { "https://preset.test/index.json" };
     public string PluginMasterUrl { get; set; } = "https://official.test/index.json";
     public bool IsThirdParty { get; set; }
     public bool IsEnabled { get; set; } = true;
@@ -283,4 +377,123 @@ internal sealed class Manager
     public Task<Local> InstallPluginAsync(Remote remote, bool testing, Dalamud.Plugin.PluginLoadReason reason)
     { AssertThread(); InstallCount++; var local = new Local(); InstalledPlugins.Add(local); return Task.FromResult(local); }
     public void RemovePlugin(Local local) { AssertThread(); local.Trace.Add("remove"); InstalledPlugins.Remove(local); }
+}
+
+internal sealed class GlobalRepoSetting
+{
+    public string Url { get; set; } = "";
+    public bool IsEnabled { get; set; }
+}
+internal sealed class GlobalConfiguration
+{
+    public List<GlobalRepoSetting> ThirdRepoList { get; } = new();
+    public bool DoPluginTest { get; set; }
+    public int SaveCount { get; private set; }
+    public void QueueSave() => SaveCount++;
+}
+internal sealed class GlobalRepo
+{
+    public string PluginMasterUrl { get; set; } = "https://kamori.goats.dev/Plugin/PluginMaster";
+    public bool IsThirdParty { get; set; }
+    public bool IsEnabled { get; set; } = true;
+    public string State { get; set; } = "Success";
+}
+internal sealed class GlobalRemote
+{
+    public string InternalName { get; set; } = "OfficialProbe";
+    public string Name => InternalName;
+    public Version AssemblyVersion { get; set; } = new("1.2.3.4");
+    public Version? TestingAssemblyVersion { get; set; }
+    public int DalamudApiLevel { get; set; } = 15;
+    public int? TestingDalamudApiLevel { get; set; }
+    public bool IsTestingExclusive { get; set; }
+    public required GlobalRepo SourceRepo { get; set; }
+}
+internal sealed class GlobalManager
+{
+    public GlobalConfiguration? Config { get; set; }
+    public GlobalRepo MainRepo { get; } = new();
+    public List<GlobalRepo> Repos { get; }
+    public List<GlobalRemote> AvailablePlugins { get; } = new();
+    public List<Local> InstalledPlugins { get; } = new();
+    public bool PluginsReady => true;
+    public bool SafeMode { get; set; }
+    public static int DalamudApiLevel => 15;
+    public GlobalManager() => Repos = new() { MainRepo };
+    public Task SetPluginReposFromConfigAsync(bool notify)
+    {
+        if (Config is not null)
+        {
+            Repos.RemoveAll(r => r.IsThirdParty);
+            Repos.AddRange(Config.ThirdRepoList.Where(s => s.IsEnabled).Select(s => new GlobalRepo { PluginMasterUrl = s.Url, IsThirdParty = true }));
+        }
+        return Task.CompletedTask;
+    }
+    public Task<Local> InstallPluginAsync(GlobalRemote remote, bool testing, Dalamud.Plugin.PluginLoadReason reason)
+    {
+        var local = new Local { InternalName = remote.InternalName };
+        local.Manifest.InstalledFromUrl = remote.SourceRepo.IsThirdParty ? remote.SourceRepo.PluginMasterUrl : "OFFICIAL";
+        InstalledPlugins.Add(local);
+        return Task.FromResult(local);
+    }
+    public void RemovePlugin(Local local) => InstalledPlugins.Remove(local);
+}
+
+internal sealed class CnRepoSetting
+{
+    public string Url { get; set; } = "";
+    public bool IsEnabled { get; set; }
+}
+internal sealed class CnConfiguration
+{
+    public List<CnRepoSetting> RepoList { get; } = new();
+    public bool DoPluginTest { get; set; }
+    public int SaveCount { get; private set; }
+    public void QueueSave() => SaveCount++;
+}
+internal sealed class CnRepo
+{
+    public static readonly IReadOnlyList<string> PresetRepos = new[] { "https://preset-cn.test/pluginmaster.json" };
+    public string PluginMasterUrl { get; set; } = "";
+    public bool IsEnabled { get; set; } = true;
+    public string State { get; set; } = "Success";
+    public DateTimeOffset? LastSuccessfulRefresh { get; set; } = DateTimeOffset.UtcNow;
+}
+internal sealed class CnRemote
+{
+    public string InternalName { get; set; } = "CnProbe";
+    public string Name => InternalName;
+    public Version AssemblyVersion { get; set; } = new("1.2.3.4");
+    public Version? TestingAssemblyVersion { get; set; }
+    public int DalamudApiLevel { get; set; } = 15;
+    public int? TestingDalamudApiLevel { get; set; }
+    public bool IsTestingExclusive { get; set; }
+    public required CnRepo SourceRepo { get; set; }
+}
+internal sealed class CnManager
+{
+    public CnConfiguration? Config { get; set; }
+    public List<CnRepo> Repos { get; } = new();
+    public List<CnRemote> AvailablePlugins { get; } = new();
+    public List<Local> InstalledPlugins { get; } = new();
+    public bool PluginsReady => true;
+    public bool SafeMode { get; set; }
+    public static int DalamudApiLevel => 15;
+    public Task SetPluginReposFromConfigAsync(bool notify)
+    {
+        if (Config is not null)
+        {
+            Repos.Clear();
+            Repos.AddRange(Config.RepoList.Where(s => s.IsEnabled).Select(s => new CnRepo { PluginMasterUrl = s.Url, IsEnabled = true }));
+        }
+        return Task.CompletedTask;
+    }
+    public Task<Local> InstallPluginAsync(CnRemote remote, bool testing, Dalamud.Plugin.PluginLoadReason reason)
+    {
+        var local = new Local { InternalName = remote.InternalName };
+        local.Manifest.InstalledFromUrl = remote.SourceRepo.PluginMasterUrl;
+        InstalledPlugins.Add(local);
+        return Task.FromResult(local);
+    }
+    public void RemovePlugin(Local local) => InstalledPlugins.Remove(local);
 }
