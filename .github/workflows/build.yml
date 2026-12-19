@@ -88,10 +88,9 @@ jobs:
 
       - name: Test additional offline suites
         shell: pwsh
-        env:
-          DALAMUD_HOME: ${{ env.APPDATA }}\XIVLauncher\addon\Hooks\dev
         run: |
           $dalamud = "$env:APPDATA/XIVLauncher/addon/Hooks/dev"
+          $env:DALAMUD_HOME = $dalamud
           $suites = @(
             @{ Project = 'tests/NetworkPacketTest'; Extra = @() },
             @{ Project = 'tests/AgentGuidanceTest'; Extra = @() },
