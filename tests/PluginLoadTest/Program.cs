@@ -549,9 +549,14 @@ internal static class Program
 
         var pluginDll = args.Length > 0 ? Path.GetFullPath(args[0])
             : Path.Combine(repoRoot, "src", "DalamudMCP", "bin", "x64", "Debug", "DalamudMCP.dll");
-        var devDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "XIVLauncherCN", "addon", "Hooks", "dev");
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var devDir = new[]
+        {
+            Environment.GetEnvironmentVariable("DALAMUD_HOME"),
+            Path.Combine(appData, "XIVLauncherCN", "addon", "Hooks", "dev"),
+            Path.Combine(appData, "XIVLauncher", "addon", "Hooks", "dev"),
+        }.FirstOrDefault(d => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "Dalamud.dll")))
+        ?? Path.Combine(appData, "XIVLauncher", "addon", "Hooks", "dev");
 
         Console.WriteLine($"  repo    : {repoRoot}");
         Console.WriteLine($"  plugin  : {pluginDll}");

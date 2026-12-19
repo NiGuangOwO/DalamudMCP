@@ -53,9 +53,14 @@ internal static class Program
             ?? throw new InvalidOperationException(
                 "could not locate the DalamudMCP repository (walked up from "
                 + AppContext.BaseDirectory + "); set DALAMUD_MCP_REPO to the checkout root");
-        var devDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "XIVLauncherCN", "addon", "Hooks", "dev");
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var devDir = new[]
+        {
+            Environment.GetEnvironmentVariable("DALAMUD_HOME"),
+            Path.Combine(appData, "XIVLauncherCN", "addon", "Hooks", "dev"),
+            Path.Combine(appData, "XIVLauncher", "addon", "Hooks", "dev"),
+        }.FirstOrDefault(d => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "Dalamud.dll")))
+        ?? Path.Combine(appData, "XIVLauncher", "addon", "Hooks", "dev");
         devDirStatic = devDir;
 
         var pluginDll = Path.Combine(repo, @"src\DalamudMCP\bin\x64\Debug\DalamudMCP.dll");
