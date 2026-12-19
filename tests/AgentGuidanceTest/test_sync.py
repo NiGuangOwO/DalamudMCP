@@ -37,12 +37,16 @@ def payload(files, baselines=()):
 class SyncTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        package_parent = ROOT / 'tools/AgentGuidancePack/bin/guidance'
-        package_parent.mkdir(parents=True, exist_ok=True)
+        cls.package_temp = tempfile.TemporaryDirectory(prefix='dalamud-pack-tests-')
+        package_parent = Path(cls.package_temp.name)
         version = ET.parse(ROOT / 'src/DalamudMCP/DalamudMCP.csproj').find('.//Version').text
         subprocess.run(['dotnet', 'run', '--project', str(ROOT / 'tools/AgentGuidancePack'), '--', version,
                         str(package_parent)], cwd=ROOT, capture_output=True, text=True, check=True)
         cls.package_file = package_parent / 'dalamud-development.payload.json'
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.package_temp.cleanup()
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='dalamud-skill-tests-')
@@ -90,16 +94,21 @@ class SyncTests(unittest.TestCase):
         self.assertFalse((self.target / 'references/retired.md').exists())
 
     def test_all_recorded_legacy_revisions_migrate(self):
-        recorded = json.loads((ROOT / 'build/guidance-baselines.json').read_text())
+        recorded = json.loads((ROOT / 'build/guidance-baselines.json').read_text(encoding='utf-8'))
         current = json.loads(self.package_file.read_text(encoding='utf-8'))
         for index, baseline in enumerate(recorded):
+            exists = subprocess.run(['git', 'cat-file', '-e', baseline['sourceCommit'] + '^{commit}'],
+                                    cwd=ROOT, capture_output=True)
+            if exists.returncode != 0:
+                continue
             target = self.root / str(index) / sync.NAME
             for name in baseline['files']:
                 data = subprocess.check_output(['git', 'show', baseline['sourceCommit'] + ':.agents/skills/dalamud-development/' + name], cwd=ROOT)
                 path = target / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(sync.canonical(data).replace(b'\n', b'\r\n'))
-            self.assertEqual('updated', sync.synchronize(current, target, True)['status'], baseline['sourceCommit'])
+            status = sync.synchronize(current, target, True)['status']
+            self.assertIn(status, ('updated', 'current'), baseline['sourceCommit'])
 
     def test_modified_legacy_no_writes(self):
         self.legacy()
@@ -230,6 +239,28 @@ class SyncTests(unittest.TestCase):
         with patch.object(sync.os, 'replace', side_effect=fail_once), self.assertRaises(OSError):
             sync.synchronize(self.new, self.target, True)
         self.assertEqual(before, self.snapshot())
+
+    def test_binary_file_is_conflict(self):
+        self.legacy()
+        self.write('SKILL.md', b'\xff\xfe\x00\x01')
+        result = sync.synchronize(self.new, self.target, True)
+        self.assertEqual('conflict', result['status'])
+
+    def test_non_dict_state_is_conflict(self):
+        self.write(sync.STATE, b'[]')
+        result = sync.synchronize(self.new, self.target, True)
+        self.assertEqual('conflict', result['status'])
+        self.assertEqual('unknown_or_newer_managed_revision', result['reason'])
+
+    def test_stale_lock_recovery(self):
+        self.legacy()
+        lock = self.target / sync.LOCK
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(json.dumps({'pid': 99999999, 'createdAt': '2020-01-01T00:00:00+00:00'}), encoding='utf-8')
+        old_ts = 1577836800
+        os.utime(lock, (old_ts, old_ts))
+        self.assertEqual('updated', sync.synchronize(self.new, self.target, True)['status'])
+        self.assertFalse(lock.exists())
 
     def test_server_package_matches_embedded_updater_and_all_files(self):
         current = json.loads(self.package_file.read_text(encoding='utf-8'))

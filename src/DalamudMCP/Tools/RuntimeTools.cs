@@ -22,14 +22,16 @@ internal sealed class RuntimeTools : IDisposable
     private readonly Queue<object> trace=new();
     private readonly Assembly dalamud=typeof(IDalamudPluginInterface).Assembly;
     private readonly Assembly ffcs=typeof(FFXIVClientStructs.FFXIV.Client.Game.Control.TargetSystem).Assembly;
-    private bool disposed;
+    private volatile bool disposed;
+    private Type[]? cachedFfcsTypes;
+    private (Type Type, FieldInfo Field, FieldInfo? ValueField, FieldInfo? StringField)[]? cachedFfcsAddresses;
     internal RuntimeTools(ToolRegistry registry,GameServices svc)
     {
         this.svc=svc;
         catalog=new RuntimeCatalog{Service=Service};native=new NativeAccess(catalog);
         observations=new RuntimeObservations(catalog,()=>svc.Config.AllowMutatingTools){InstallNative=InstallNative};
         svc.Framework.Update+=Tick;
-        Add(registry,"service_list","Discover already constructed Dalamud services without waiting or constructing them. Returns bounded object handles; release unused handles through object_access.",
+        Add(registry,"service_list","Discover already constructed Dalamud services without waiting or constructing them. Returns service:<fullName> references usable directly in object_access without consuming object handle slots.",
             Json.Schema(("filter","string","Type name contains",false),("offset","integer","Offset",false),("limit","integer","1..100",false)),Services);
         Add(registry,"object_access","Explore loaded managed types and discovered members. Describe is metadata-only. Read/Query may execute property getters. Invoke/Write can change arbitrary plugin state. All actions require mutation access; release object handles explicitly. Member ids are build/lifetime scoped.",
             Json.SchemaWithEnum("action",new[]{"Types","Describe","Read","Query","Write","Invoke","Task","Release"},"Operation",true,
@@ -55,9 +57,13 @@ internal sealed class RuntimeTools : IDisposable
                 if(args.Value<string>("action")=="Clear"&&!svc.Config.AllowMutatingTools)throw new ToolException("Clear requires mutation access");
                 return args.Value<string>("action")=="Wait"?await observations.WaitAsync(args).ConfigureAwait(false):observations.Evidence(args);
             });
-        Add(registry,"control","Read this process's runtime explorer state or up to 256 thread ids. Does not suspend the game or change threads.",Json.SchemaWithEnum("action",new[]{"State","Threads"},"Operation",true),args=>args.Value<string>("action")=="Threads"?
-            new { threads=Process.GetCurrentProcess().Threads.Cast<ProcessThread>().Take(256).Select(t=>new{id=t.Id}).ToArray() }:
-            (object)new{running=!disposed,processId=Environment.ProcessId,independent=true,upstreamEndpoint=(string?)null,pauseSupported=false});
+        Add(registry,"control","Read this process's runtime explorer state or up to 256 thread ids. Does not suspend the game or change threads.",Json.SchemaWithEnum("action",new[]{"State","Threads"},"Operation",true),args=>
+        {
+            if(args.Value<string>("action")!="Threads")
+                return (object)new{running=!disposed,processId=Environment.ProcessId,independent=true,upstreamEndpoint=(string?)null,pauseSupported=false};
+            using var proc=Process.GetCurrentProcess();
+            return new { threads=proc.Threads.Cast<ProcessThread>().Take(256).Select(t=>new{id=t.Id}).ToArray() };
+        });
         Add(registry,"trace","Read the latest 100 runtime explorer operations. Only tool name, UTC time and success are recorded, never arguments, values or screenshot pixels.",Json.Schema(("limit","integer","1..100",false)),args=>new{items=trace.Reverse().Take(RuntimeCatalog.Int(args,"limit",1,100,20)).ToArray()});
         registry.Add("data","Read game data","Convenience entry point for existing independent data tools: Sheets, Schema, Search, Row. Uses the installed client's localized game data; no remote MCP dependency.",Json.SchemaWithEnum("action",new[]{"Sheets","Schema","Search","Row"},"Operation",true,("sheet","string","Sheet name",false),("rowId","integer","Row id",false),("query","string","Text search",false),("maxResults","integer","Result limit",false)),args=>
         {
@@ -90,7 +96,18 @@ internal sealed class RuntimeTools : IDisposable
     {
         private object? hook;private readonly NativeDetour state;
         internal NativeLease(object hook,NativeDetour state){this.hook=hook;this.state=state;}
-        public void Dispose(){if(hook is null)return;hook.GetType().GetMethod("Disable")!.Invoke(hook,null);((IDisposable)hook).Dispose();hook=null;GC.KeepAlive(state);}
+        public void Dispose()
+        {
+            var current = hook;
+            hook = null;
+            if (current is null) return;
+            try { current.GetType().GetMethod("Disable")!.Invoke(current, null); }
+            finally
+            {
+                try { ((IDisposable)current).Dispose(); } catch { }
+                GC.KeepAlive(state);
+            }
+        }
     }
     private object? Service(string name)
     {
@@ -110,13 +127,13 @@ internal sealed class RuntimeTools : IDisposable
         return new{total=types.Length,offset,nextOffset=offset+limit<types.Length?(int?)(offset+limit):null,items=types.Skip(offset).Take(limit).Select(t=>
         {
             object? value=null;try{value=Service(t.FullName!);}catch{ }
-            return new{name=t.Name,fullName=t.FullName,constructed=value is not null,reference=value is null?null:catalog.Keep(value)};
+            return new{name=t.Name,fullName=t.FullName,constructed=value is not null,reference=value is null?null:$"service:{t.FullName}"};
         }).ToArray()};
     }
     private object Index(JObject args)
     {
         var action=args.Value<string>("action");var filter=args.Value<string>("filter");var offset=RuntimeCatalog.Int(args,"offset",0,100000,0);var limit=RuntimeCatalog.Int(args,"limit",1,100,32);
-        var types=RuntimeCatalog.SafeTypes(ffcs).Where(t=>t.IsValueType&&!t.ContainsGenericParameters).ToArray();
+        var types = cachedFfcsTypes ??= RuntimeCatalog.SafeTypes(ffcs).Where(t => t.IsValueType && !t.ContainsGenericParameters).ToArray();
         if(action=="Types")
         {
             var found=types.Where(t=>string.IsNullOrEmpty(filter)||t.FullName?.Contains(filter,StringComparison.OrdinalIgnoreCase)==true).OrderBy(t=>t.FullName).ToArray();
@@ -127,16 +144,25 @@ internal sealed class RuntimeTools : IDisposable
             var type=ffcs.GetType(args.Value<string>("type")??"")??throw new ToolException("Exact installed FFCS type required");
             return catalog.Describe(type,filter,offset,limit,true);
         }
-        var selected=args.Value<string>("type") is {} name?types.Where(t=>t.FullName==name):types.AsEnumerable();var rows=new List<object>();
-        var address=action=="ByAddr"?NativeAccess.Address(args["address"]):(ulong?)null;
-        foreach(var type in selected)
-        foreach(var field in type.GetNestedType("Addresses",RuntimeCatalog.All)?.GetFields(RuntimeCatalog.All)??Array.Empty<FieldInfo>())
+        var typeFilter = args.Value<string>("type");
+        var address = action == "ByAddr" ? NativeAccess.Address(args["address"]) : (ulong?)null;
+        var entries = cachedFfcsAddresses ??= types.SelectMany(type =>
+            (type.GetNestedType("Addresses", RuntimeCatalog.All)?.GetFields(RuntimeCatalog.All) ?? Array.Empty<FieldInfo>())
+                .Where(f => f.IsStatic)
+                .Select(f =>
+                {
+                    var symType = f.FieldType;
+                    return (type, f, symType.GetField("Value", RuntimeCatalog.All), symType.GetField("String", RuntimeCatalog.All));
+                })).ToArray();
+        var rows = new List<object>();
+        foreach (var (type, field, valueField, stringField) in entries)
         {
-            if(!field.IsStatic||(!string.IsNullOrEmpty(filter)&&!field.Name.Contains(filter,StringComparison.OrdinalIgnoreCase)))continue;
-            var symbol=field.GetValue(null);if(symbol is null)continue;
-            var pointer=symbol.GetType().GetField("Value",RuntimeCatalog.All)?.GetValue(symbol) as IntPtr? ?? IntPtr.Zero;
-            if(action=="Unresolved"&&pointer!=IntPtr.Zero||address is {} target&&unchecked((ulong)pointer.ToInt64())!=target)continue;
-            rows.Add(new{type=type.FullName,member=field.Name,address="0x"+pointer.ToInt64().ToString("X"),resolved=pointer!=IntPtr.Zero,pattern=symbol.GetType().GetField("String",RuntimeCatalog.All)?.GetValue(symbol)?.ToString()});
+            if (typeFilter is not null && type.FullName != typeFilter) continue;
+            if (!string.IsNullOrEmpty(filter) && !field.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
+            var symbol = field.GetValue(null); if (symbol is null) continue;
+            var pointer = valueField?.GetValue(symbol) as IntPtr? ?? IntPtr.Zero;
+            if (action == "Unresolved" && pointer != IntPtr.Zero || address is { } target && unchecked((ulong)pointer.ToInt64()) != target) continue;
+            rows.Add(new { type = type.FullName, member = field.Name, address = "0x" + pointer.ToInt64().ToString("X"), resolved = pointer != IntPtr.Zero, pattern = stringField?.GetValue(symbol)?.ToString() });
         }
         if(action is not ("Symbols" or "Unresolved" or "ByAddr"))throw new ToolException("Unknown FFCS action");
         return new{total=rows.Count,nextOffset=offset+limit<rows.Count?(int?)(offset+limit):null,items=rows.Skip(offset).Take(limit).ToArray()};

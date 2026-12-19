@@ -6,6 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../PluginLoadTest/RealDataManager.cs" Link="RealDataManager.cs" />
-    <Reference Include="Newtonsoft.Json"><HintPath>$(AppData)/XIVLauncherCN/addon/Hooks/dev/Newtonsoft.Json.dll</HintPath></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(DalamudDir)/Newtonsoft.Json.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

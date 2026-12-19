@@ -37,7 +37,8 @@ internal static class PluginManagementTools
             "Reports one plugin's manifest in full: author, description, version, repository, " +
             "tags and load state.",
             Json.Schema(
-                ("pluginName", "string", "Plugin display name or internal name (case-insensitive)", true)),
+                ("pluginName", "string", "Plugin display name or internal name (case-insensitive)", true),
+                ("isDev", "boolean", "Optional: filter to local development plugins (true) or non-dev plugins (false) when names repeat", false)),
             args => Describe(svc, args));
     }
 
@@ -91,18 +92,26 @@ internal static class PluginManagementTools
     {
         var name = Blank(args.Value<string>("pluginName"));
         if (name is null) throw new ToolException("pluginName is required");
+        var isDevFilter = args.TryGetValue("isDev", out var devTok) && devTok.Type != JTokenType.Null
+            ? (devTok.Type == JTokenType.Boolean ? devTok.Value<bool>() : throw new ToolException("isDev must be a boolean"))
+            : (bool?)null;
 
-        var match = Installed(svc).FirstOrDefault(p =>
+        var pool = Installed(svc);
+        if (isDevFilter.HasValue) pool = pool.Where(p => p.IsDev == isDevFilter.Value).ToList();
+
+        var matches = pool.Where(p =>
             string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(p.InternalName, name, StringComparison.OrdinalIgnoreCase));
+            string.Equals(p.InternalName, name, StringComparison.OrdinalIgnoreCase)).ToList();
 
-        if (match is null)
+        if (matches.Count == 0)
         {
-            match = Installed(svc).FirstOrDefault(p => Contains(p.Name, name) || Contains(p.InternalName, name));
+            matches = pool.Where(p => Contains(p.Name, name) || Contains(p.InternalName, name)).ToList();
         }
 
-        if (match is null)
+        if (matches.Count == 0)
             throw new ToolException($"no installed plugin matches '{name}'");
+
+        var match = matches[0];
 
         var manifest = match.Manifest;
         return new JObject
@@ -113,7 +122,9 @@ internal static class PluginManagementTools
             ["isLoaded"] = match.IsLoaded,
             ["isDev"] = match.IsDev,
             ["isTesting"] = match.IsTesting,
-            ["isThirdParty"] = match.IsThirdParty,
+            ["isThirdParty"] = false,
+            ["matchingCount"] = matches.Count,
+            ["ambiguous"] = matches.Count > 1,
             ["isBanned"] = match.IsBanned,
             ["isOutdated"] = match.IsOutdated,
             ["isOrphaned"] = match.IsOrphaned,
@@ -147,7 +158,7 @@ internal static class PluginManagementTools
         ["isLoaded"] = p.IsLoaded,
         ["isDev"] = p.IsDev,
         ["isTesting"] = p.IsTesting,
-        ["isThirdParty"] = p.IsThirdParty,
+        ["isThirdParty"] = false,
         ["hasMainUi"] = p.HasMainUi,
         ["hasConfigUi"] = p.HasConfigUi,
         ["author"] = p.Manifest?.Author,

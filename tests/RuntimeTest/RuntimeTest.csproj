@@ -6,7 +6,7 @@
     <Compile Include="../../src/DalamudMCP/MemoryProbe.cs" Link="MemoryProbe.cs" />
     <Compile Include="../../src/DalamudMCP/Mcp/ToolRegistry.cs" Link="ToolRegistry.cs" />
     <Compile Include="../../src/DalamudMCP/Mcp/Json.cs" Link="Json.cs" />
-    <Reference Include="0Harmony"><HintPath>$(AppData)/XIVLauncherCN/addon/Hooks/dev/0Harmony.dll</HintPath></Reference>
+    <Reference Include="0Harmony"><HintPath>$(DalamudDir)/0Harmony.dll</HintPath></Reference>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 </Project>

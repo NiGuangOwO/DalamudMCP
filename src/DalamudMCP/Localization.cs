@@ -35,6 +35,8 @@ public static class Localization
     /// <summary>The language currently in effect, as a config-style code ("auto"/"en"/"zh").</summary>
     public static string CurrentLanguage { get; private set; } = Auto;
 
+    private static string? storedClientLanguage;
+
     /// <summary>Choices the settings window offers, in display order.</summary>
     public static readonly IReadOnlyList<(string Code, string Label)> Choices = new[]
     {
@@ -177,6 +179,9 @@ public static class Localization
     /// </summary>
     public static void Initialize(string configured, string? clientLanguageCode)
     {
+        if (clientLanguageCode is not null) storedClientLanguage = clientLanguageCode;
+        var effectiveClient = clientLanguageCode ?? storedClientLanguage;
+
         var requested = Normalize(configured) ?? Auto;
         CurrentLanguage = requested;
 
@@ -184,7 +189,7 @@ public static class Localization
         {
             English => English,
             Chinese => Chinese,
-            _ => Normalize(clientLanguageCode) is { } client && client == Chinese ? Chinese : English,
+            _ => Normalize(effectiveClient) is { } client && client == Chinese ? Chinese : English,
         };
 
         active = ResolvedLanguage == Chinese ? ChineseTable : EnglishTable;

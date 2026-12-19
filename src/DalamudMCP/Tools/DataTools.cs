@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using DalamudMCP.Mcp;
 using Lumina.Excel;
@@ -30,6 +32,9 @@ internal static class DataTools
     /// <summary>Cap on columns pulled out of one row, so a wide sheet cannot flood a response.</summary>
     private const int MaxColumnsPerRow = 120;
 
+    private static readonly ConcurrentDictionary<Type, (PropertyInfo Prop, Func<object, object?> Getter)[]> TextColumnsCache = new();
+    private static readonly ConcurrentDictionary<Type, (PropertyInfo Prop, Func<object, object?> Getter)[]> RowPropertiesCache = new();
+
     public static void Register(ToolRegistry registry, GameServices svc)
     {
         registry.Add(
@@ -54,7 +59,8 @@ internal static class DataTools
             "Row references to other sheets are returned as {\"rowId\": n} rather than expanded.",
             Json.Schema(
                 ("sheet", "string", "The sheet name, e.g. 'Item'", true),
-                ("rowId", "integer", "The row id", true)),
+                ("rowId", "integer", "The row id", true),
+                ("subrowId", "integer", "Optional subrow id for subrow sheets (omit to return all subrows)", false)),
             args => GetGameDataRow(svc, args));
 
         registry.Add(
@@ -167,17 +173,18 @@ internal static class DataTools
         var name = RequireSheet(args);
         var rowType = GameServices.ResolveRowType(name)
                       ?? throw new ToolException($"unknown sheet '{name}' (see list_game_data_sheets)");
+        var canonical = rowType.GetCustomAttribute<SheetAttribute>()?.Name ?? name;
 
         var excel = Excel(svc);
-        var loaded = excel.SheetNames.Contains(name);
+        var loaded = excel.SheetNames.Contains(canonical);
         var result = new JObject
         {
-            ["sheet"] = name,
+            ["sheet"] = canonical,
             ["rowType"] = rowType.FullName,
             ["isLoadedByClient"] = loaded,
         };
 
-        var raw = excel.GetRawSheet(name);
+        var raw = excel.GetRawSheet(canonical);
         if (raw is not null)
         {
             result["rowCount"] = raw.Count;
@@ -204,7 +211,7 @@ internal static class DataTools
 
         // PropertyInfo objects are not JSON-serializable (Newtonsoft throws
         // "Could not determine JSON object type for type RuntimePropertyInfo"); emit the names.
-        result["textColumns"] = new JArray(TextColumns(rowType).Select(p => (JToken)p.Name));
+        result["textColumns"] = new JArray(TextColumns(rowType).Select(p => (JToken)p.Prop.Name));
         result["propertyCount"] = rowType.GetProperties(BindingFlags.Public | BindingFlags.Instance).Length;
         return result;
     }
@@ -228,18 +235,26 @@ internal static class DataTools
         if (textProps.Count == 0)
             throw new ToolException($"sheet '{name}' has no text columns to search");
 
+        var isSubrow = IsSubrowSheet(sheet);
+        IEnumerable rowsToScan = (IEnumerable)(isSubrow
+            ? sheet.GetType().GetMethod("Flatten", Type.EmptyTypes)?.Invoke(sheet, null) ?? sheet
+            : sheet);
+        Func<object, object?>? subrowIdGetter = isSubrow
+            ? RowProperties(rowType).FirstOrDefault(x => x.Prop.Name == "SubrowId").Getter
+            : null;
+
         var matches = new JArray();
         var total = 0;
         var truncated = false;
 
-        foreach (var row in (IEnumerable)sheet)
+        foreach (var row in rowsToScan)
         {
             if (row is null) continue;
 
             var matched = false;
             foreach (var p in textProps)
             {
-                var text = TryReadText(p, row);
+                var text = TryReadText(p.Getter, row);
                 if (string.IsNullOrEmpty(text)) continue;
 
                 if (exact
@@ -256,11 +271,15 @@ internal static class DataTools
             total++;
             if (matches.Count < max)
             {
-                matches.Add(RowToJson(row, rowType));
+                var obj = RowToJson(row, rowType);
+                if (subrowIdGetter is not null && subrowIdGetter(row) is ushort sid)
+                    obj["subrowId"] = sid;
+                matches.Add(obj);
             }
             else
             {
                 truncated = true;
+                break;
             }
         }
 
@@ -286,6 +305,67 @@ internal static class DataTools
 
         var sheet = OpenSheet(svc, name, rowType)
                     ?? throw new ToolException($"sheet '{name}' could not be opened");
+
+        var subrowTok = args["subrowId"];
+        ushort? subrowId = null;
+        if (subrowTok is { Type: not JTokenType.Null })
+        {
+            if (subrowTok.Type != JTokenType.Integer || !ushort.TryParse(subrowTok.ToString(), out var parsedSub))
+                throw new ToolException("subrowId must be an integer from 0 to 65535");
+            subrowId = parsedSub;
+        }
+
+        if (IsSubrowSheet(sheet))
+        {
+            if (subrowId.HasValue)
+            {
+                var tryGetSubrow = sheet.GetType().GetMethod("TryGetSubrow", new[] { typeof(uint), typeof(ushort), rowType.MakeByRefType() })
+                                   ?? throw new ToolException($"subrow sheet '{name}' exposes no subrow reader");
+                var subBuf = new object?[] { rowId, subrowId.Value, Activator.CreateInstance(rowType) };
+                bool subFound;
+                try { subFound = (bool)tryGetSubrow.Invoke(sheet, subBuf)!; }
+                catch (TargetInvocationException tie)
+                {
+                    throw new ToolException($"sheet '{name}' row {rowId}.{subrowId.Value} could not be read: {tie.InnerException?.Message}");
+                }
+                if (!subFound || subBuf[2] is null)
+                    throw new ToolException($"sheet '{name}' has no row {rowId}.{subrowId.Value}");
+                var subObj = RowToJson(subBuf[2]!, rowType);
+                subObj["sheet"] = name;
+                subObj["subrowId"] = subrowId.Value;
+                return subObj;
+            }
+
+            var collectionType = typeof(SubrowCollection<>).MakeGenericType(rowType);
+            var tryGetCollection = sheet.GetType().GetMethod("TryGetRow", new[] { typeof(uint), collectionType.MakeByRefType() })
+                                   ?? throw new ToolException($"subrow sheet '{name}' exposes no row reader");
+            var colBuf = new object?[] { rowId, Activator.CreateInstance(collectionType) };
+            bool colFound;
+            try { colFound = (bool)tryGetCollection.Invoke(sheet, colBuf)!; }
+            catch (TargetInvocationException tie)
+            {
+                throw new ToolException($"sheet '{name}' row {rowId} could not be read: {tie.InnerException?.Message}");
+            }
+            if (!colFound || colBuf[1] is null)
+                throw new ToolException($"sheet '{name}' has no row {rowId}");
+            var subrows = new JArray();
+            var sidGetter = RowProperties(rowType).FirstOrDefault(x => x.Prop.Name == "SubrowId").Getter;
+            foreach (var sub in (IEnumerable)colBuf[1]!)
+            {
+                if (sub is null) continue;
+                var obj = RowToJson(sub, rowType);
+                if (sidGetter is not null && sidGetter(sub) is ushort sid)
+                    obj["subrowId"] = sid;
+                subrows.Add(obj);
+            }
+            return new JObject
+            {
+                ["sheet"] = name,
+                ["rowId"] = rowId,
+                ["count"] = subrows.Count,
+                ["subrows"] = subrows,
+            };
+        }
 
         var tryGetRow = sheet.GetType().GetMethod("TryGetRow", new[] { typeof(uint), rowType.MakeByRefType() })
                         ?? throw new ToolException($"sheet '{name}' exposes no row reader");
@@ -456,7 +536,14 @@ internal static class DataTools
         }
         else if (!string.IsNullOrEmpty(name))
         {
-            row = FindByName(sheet, r => r.Name.ExtractText(), name, contains: true)
+            row = FindByName(sheet, r =>
+                {
+                    var place = r.PlaceName.ValueNullable?.Name.ExtractText();
+                    if (!string.IsNullOrEmpty(place)) return place;
+                    var zone = r.PlaceNameZone.ValueNullable?.Name.ExtractText();
+                    if (!string.IsNullOrEmpty(zone)) return zone;
+                    return r.Name.ExtractText();
+                }, name, contains: true)
                   ?? throw new ToolException($"no territory matching '{name}'");
         }
         else
@@ -550,18 +637,40 @@ internal static class DataTools
         }
     }
 
-    private static List<PropertyInfo> TextColumns(Type rowType) =>
-        rowType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.PropertyType == typeof(Lumina.Text.ReadOnly.ReadOnlySeString))
-            .Where(p => p.GetIndexParameters().Length == 0)
-            .OrderBy(p => p.Name, StringComparer.Ordinal)
-            .ToList();
+    private static bool IsSubrowSheet(object sheet)
+    {
+        var type = sheet.GetType();
+        return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(SubrowExcelSheet<>);
+    }
 
-    private static string? TryReadText(PropertyInfo prop, object row)
+    private static (PropertyInfo Prop, Func<object, object?> Getter)[] RowProperties(Type rowType) =>
+        RowPropertiesCache.GetOrAdd(rowType, static t =>
+            t.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.GetIndexParameters().Length == 0 && !SkipColumns.Contains(p.Name))
+                .Select(p => (p, CompileGetter(t, p)))
+                .ToArray());
+
+    private static Func<object, object?> CompileGetter(Type targetType, PropertyInfo prop)
+    {
+        var instance = Expression.Parameter(typeof(object), "instance");
+        var cast = Expression.Convert(instance, prop.DeclaringType ?? targetType);
+        var access = Expression.Property(cast, prop);
+        var box = Expression.Convert(access, typeof(object));
+        return Expression.Lambda<Func<object, object?>>(box, instance).Compile();
+    }
+
+    private static IReadOnlyList<(PropertyInfo Prop, Func<object, object?> Getter)> TextColumns(Type rowType) =>
+        TextColumnsCache.GetOrAdd(rowType, static t =>
+            RowProperties(t)
+                .Where(x => x.Prop.PropertyType == typeof(Lumina.Text.ReadOnly.ReadOnlySeString))
+                .OrderBy(x => x.Prop.Name, StringComparer.Ordinal)
+                .ToArray());
+
+    private static string? TryReadText(Func<object, object?> getter, object row)
     {
         try
         {
-            return prop.GetValue(row) is Lumina.Text.ReadOnly.ReadOnlySeString s
+            return getter(row) is Lumina.Text.ReadOnly.ReadOnlySeString s
                 ? s.ExtractText()
                 : null;
         }
@@ -596,19 +705,17 @@ internal static class DataTools
     private static JObject RowToJson(object row, Type rowType)
     {
         var o = new JObject();
-        var props = rowType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var props = RowProperties(rowType);
         var written = 0;
 
-        foreach (var p in props)
+        foreach (var (p, getter) in props)
         {
             if (written >= MaxColumnsPerRow) break;
-            if (SkipColumns.Contains(p.Name)) continue;
-            if (p.GetIndexParameters().Length > 0) continue;
 
             object? value;
             try
             {
-                value = p.GetValue(row);
+                value = getter(row);
             }
             catch
             {

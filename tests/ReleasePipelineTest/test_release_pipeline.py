@@ -222,6 +222,107 @@ def generate(root, branch):
             self.assertEqual((work / "other-plugin.txt").read_text(), "preserved")
             self.assertEqual(pipeline.git(work, "status", "--porcelain"), "")
 
+    def test_plan_finds_draft_release_and_rejects_multiple_drafts(self):
+        client = pipeline.GitHub()
+        draft = {"tag_name": "v1.0.0.46", "draft": True, "prerelease": False}
+        with patch.object(client, "release", side_effect=urllib.error.HTTPError("url", 404, "Not found", {}, None)), \
+             patch.object(client, "list_releases", return_value=[draft]):
+            self.assertEqual(client.find_release("v1.0.0.46"), draft)
+        with patch.object(client, "release", side_effect=urllib.error.HTTPError("url", 404, "Not found", {}, None)), \
+             patch.object(client, "list_releases", return_value=[draft, dict(draft)]):
+            with self.assertRaisesRegex(ValueError, "Multiple draft"):
+                client.find_release("v1.0.0.46")
+
+    def test_plan_checks_bilingual_release_notes_in_repo_layout(self):
+        class Client:
+            def release(self, tag):
+                if tag == "latest": return {"tag_name": "v1.0.0.45"}
+                raise urllib.error.HTTPError("url", 404, "Not found", {}, None)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / "src/DalamudMCP/DalamudMCP.csproj"
+            project.parent.mkdir(parents=True)
+            project.write_text('<Project><PropertyGroup><Version>1.0.0.46</Version></PropertyGroup></Project>')
+            with self.assertRaisesRegex(ValueError, "Missing release notes"):
+                pipeline.plan(project, root / "out", False, True, Client())
+            notes = root / "docs/release-1.0.0.46.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text("## English\n\nOnly English\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Bilingual release notes"):
+                pipeline.plan(project, root / "out", False, True, Client())
+            notes.write_text("## 简体中文\n\n中文说明\n\n## English\n\nEnglish notes\n", encoding="utf-8")
+            pipeline.plan(project, root / "out", False, True, Client())
+            self.assertIn("publish=true", (root / "out").read_text())
+
+    def test_publish_deletes_starter_asset_before_reupload(self):
+        deleted = []
+        uploaded = []
+        with tempfile.TemporaryDirectory() as temp:
+            assets_dir = Path(temp)
+            files = {name: b"payload-" + name.encode() for name in pipeline.ASSETS}
+            for name, data in files.items():
+                (assets_dir / name).write_bytes(data)
+            prov = {"version": "1.0.0.46", "sourceCommit": "1" * 40,
+                    "assets": {name: pipeline.digest(data) for name, data in files.items()}}
+            pipeline.write_json(assets_dir / "release-provenance.json", prov)
+            prov_bytes = (assets_dir / "release-provenance.json").read_bytes()
+            notes = assets_dir / "notes.md"
+            notes.write_text("## 简体中文\n\n说明\n\n## English\n\nNotes\n", encoding="utf-8")
+            draft = {
+                "id": 42, "draft": True, "target_commitish": "1" * 40,
+                "upload_url": "https://uploads.github.com/repos/x/y/releases/42/assets{?name,label}",
+                "html_url": "https://github.com/x/y/releases/tag/v1.0.0.46",
+                "assets": [{"id": 99, "name": "latest.zip", "state": "starter", "digest": None}],
+            }
+            class Client:
+                def find_release(self, tag): return draft
+                def request(self, path, data=None, method=None):
+                    if path.startswith("/repos/") and "/git/ref/tags/" in path:
+                        raise urllib.error.HTTPError("url", 404, "Not found", {}, None)
+                    if method == "DELETE":
+                        deleted.append(path)
+                        return None
+                    if method == "POST":
+                        name = path.split("?name=")[1]
+                        uploaded.append(name)
+                        return {"name": name, "digest": "sha256:" + pipeline.digest(data), "browser_download_url": "https://github.com/x/y/" + name}
+                    if method == "PATCH":
+                        return dict(draft, draft=False, assets=[
+                            {"name": n, "digest": "sha256:" + pipeline.digest(prov_bytes if n == "release-provenance.json" else files[n]), "browser_download_url": "https://github.com/x/y/" + n}
+                            for n in (*pipeline.ASSETS, "release-provenance.json")
+                        ])
+            with patch.object(pipeline, "validate_assets", return_value=prov), patch.object(pipeline, "download"):
+                pipeline.publish_assets(assets_dir, "1.0.0.46", "1" * 40, notes, Client())
+            self.assertEqual(deleted, ["/repos/NiGuangOwO/DalamudMCP/releases/assets/99"])
+            self.assertIn("latest.zip", uploaded)
+
+    def test_validate_assets_rejects_corrupt_bridge_and_payload_mismatch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            data = manifest()
+            (d / "latest.zip").write_bytes(package(data))
+            (d / "DalamudMCP.json").write_bytes(json.dumps(data).encode())
+            skill_zip = b"PK\x05\x06" + b"\x00" * 18
+            (d / "dalamud-development-skill.zip").write_bytes(skill_zip)
+            gm = {"archiveSha256": pipeline.digest(skill_zip), "files": {}}
+            pipeline.write_json(d / "dalamud-development.manifest.json", gm)
+            pipeline.write_json(d / "dalamud-development.payload.json", {"manifest": {"archiveSha256": "0" * 64}})
+            mem = io.BytesIO()
+            with zipfile.ZipFile(mem, "w") as z:
+                for n in ("dalamud-mcp-bridge.exe", "dalamud-mcp-bridge.dll", "dalamud-mcp-bridge.deps.json", "dalamud-mcp-bridge.runtimeconfig.json"):
+                    z.writestr(n, b"MZok" if n.endswith(".exe") else b"{}")
+            (d / "dalamud-mcp-bridge.zip").write_bytes(mem.getvalue())
+            with self.assertRaisesRegex(ValueError, "payload manifest"):
+                pipeline.validate_assets(d, "1.0.0.46", "1" * 40)
+            pipeline.write_json(d / "dalamud-development.payload.json", {"manifest": gm})
+            bad = io.BytesIO()
+            with zipfile.ZipFile(bad, "w") as z:
+                for n in ("dalamud-mcp-bridge.exe", "dalamud-mcp-bridge.dll", "dalamud-mcp-bridge.deps.json", "dalamud-mcp-bridge.runtimeconfig.json"):
+                    z.writestr(n, b"NOT_PE" if n.endswith(".exe") else b"{}")
+            (d / "dalamud-mcp-bridge.zip").write_bytes(bad.getvalue())
+            with self.assertRaisesRegex(ValueError, "PE binary"):
+                pipeline.validate_assets(d, "1.0.0.46", "1" * 40)
+
 
 if __name__ == "__main__":
     unittest.main()

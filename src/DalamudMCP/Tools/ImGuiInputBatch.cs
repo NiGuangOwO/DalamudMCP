@@ -31,7 +31,26 @@ internal static partial class ImGuiInputTools
                 default:throw new ToolException("Unknown structured action: "+action);
             }
             Prepare(part,args);
-            foreach(var step in part.Steps)batch.Steps.Add(job=>{job.Kind=part.Kind;step(job);});
+            var subKind = part.Kind;
+            var subExpectedId = part.ExpectedId;
+            var subExpectedWindow = part.ExpectedWindow ?? expectedWindow;
+            var subHoldMs = part.HoldMs;
+            for (var s = 0; s < part.Steps.Count; s++)
+            {
+                var step = part.Steps[s];
+                var isFirst = s == 0;
+                batch.Steps.Add(job =>
+                {
+                    job.Kind = subKind;
+                    if (isFirst)
+                    {
+                        job.ExpectedId = subExpectedId;
+                        job.ExpectedWindow = subExpectedWindow;
+                        job.HoldMs = subHoldMs;
+                    }
+                    step(job);
+                });
+            }
             if(batch.Steps.Count>256)throw new ToolException("Batch exceeds 256 frames");
         }
         return RunAsync(batch);

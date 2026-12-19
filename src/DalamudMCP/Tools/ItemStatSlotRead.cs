@@ -4,7 +4,7 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 
 namespace DalamudMCP.Tools;
 
-internal sealed record LiveStatItem(uint EncodedId,bool Hq,ushort[] Materia,byte[] Grades,ushort Condition);
+internal sealed record LiveStatItem(uint EncodedId,bool Hq,ushort[] Materia,byte[] Grades,ushort Condition,InventoryItem.ItemFlags Flags);
 
 internal static class ItemStatSlotRead
 {
@@ -23,6 +23,6 @@ internal static class ItemStatSlotRead
         var hq=(item.Flags & InventoryItem.ItemFlags.HighQuality)!=0;
         var encoded=item.ItemId+(hq?1_000_000u:0);
         if (encoded!=expected) { reason="expectedItemId no longer matches the physical slot/HQ";return false; }
-        result=new(encoded,hq,item.Materia.ToArray(),item.MateriaGrades.ToArray(),item.Condition);reason=string.Empty;return true;
+        result=new(encoded,hq,item.Materia.ToArray(),item.MateriaGrades.ToArray(),item.Condition,item.Flags);reason=string.Empty;return true;
     }
 }

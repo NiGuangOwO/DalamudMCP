@@ -87,7 +87,7 @@ internal static class InventoryTools
                 ["levelItem"] = svc.Sheet<Item>().GetRowOrDefault(slot.BaseItemId)?.LevelItem.RowId,
                 ["quantity"] = slot.Quantity,
                 ["isHq"] = slot.IsHq,
-                ["slot"] = slot.InventorySlot.ToString(),
+                ["slot"] = slot.InventorySlot,
                 ["condition"] = slot.Condition,
                 ["spiritbondOrCollectability"] = slot.SpiritbondOrCollectability,
                 ["glamourId"] = slot.GlamourId,

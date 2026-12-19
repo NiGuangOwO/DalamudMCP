@@ -208,7 +208,9 @@ public sealed class EventBuffer
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var deadline = DateTime.UtcNow + timeout;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        var delay = Task.Delay(Timeout.InfiniteTimeSpan, timeoutCts.Token);
 
         while (true)
         {
@@ -220,11 +222,6 @@ public sealed class EventBuffer
             var found = QueryAfter(afterId, types, count);
             if (found.Count > 0) return new EventWaitResult(found, timedOut: false);
 
-            var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-                return new EventWaitResult(QueryAfter(afterId, types, count), timedOut: true);
-
-            var delay = Task.Delay(remaining, cancellationToken);
             var completed = await Task.WhenAny(notification, delay).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 

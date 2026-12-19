@@ -33,15 +33,28 @@ public sealed class GameThread : IGameThread, IDisposable
         if (framework.IsFrameworkUnloading)
             throw new TargetInvocationCancelledException("The game client is shutting down; no game data is available.");
 
-        var work = framework.RunOnFrameworkThread(func);
-        var completed = await Task.WhenAny(work, Task.Delay(timeout)).ConfigureAwait(false);
+        var timedOut = 0;
+        var work = framework.RunOnFrameworkThread(() =>
+        {
+            if (Volatile.Read(ref timedOut) != 0)
+                throw new TargetInvocationCancelledException("Framework call was cancelled after timing out.");
+            return func();
+        });
+        using var delayCts = new CancellationTokenSource();
+        var delay = Task.Delay(timeout, delayCts.Token);
+        var completed = await Task.WhenAny(work, delay).ConfigureAwait(false);
         if (!ReferenceEquals(completed, work))
         {
+            Interlocked.Exchange(ref timedOut, 1);
+            _ = work.ContinueWith(
+                t => { var ex = t.Exception?.GetBaseException(); if (ex is not null and not TargetInvocationCancelledException) log($"late framework fault: {ex.GetType().Name}: {ex.Message}"); },
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             throw new TargetInvocationCancelledException(
                 $"Timed out after {timeout.TotalSeconds:0.#}s waiting for the game's framework thread. " +
                 "The client may be loading, zoned, or busy.");
         }
 
+        delayCts.Cancel();
         return await work.ConfigureAwait(false);
     }
 

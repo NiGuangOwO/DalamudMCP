@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -70,10 +72,38 @@ class GitHub:
                 if error.code not in (429, 500, 502, 503, 504) or attempt == 4:
                     raise
                 time.sleep(min(2 ** attempt, 15))
-            except urllib.error.URLError:
-                if attempt == 4:
+            except (urllib.error.URLError, TimeoutError, http.client.IncompleteRead):
+                if method == "POST" or attempt == 4:
                     raise
                 time.sleep(min(2 ** attempt, 15))
+
+    def list_releases(self, per_page=100):
+        releases = []
+        page = 1
+        while page <= 50:
+            batch = self.request(f"/repos/{SOURCE}/releases?per_page={per_page}&page={page}")
+            if not batch:
+                break
+            releases.extend(batch)
+            if len(batch) < per_page:
+                break
+            page += 1
+        return releases
+
+    def find_release(self, tag):
+        if tag == "latest":
+            return self.release(tag)
+        try:
+            return self.release(tag)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+        drafts = [item for item in self.list_releases() if item.get("tag_name") == tag and item.get("draft")]
+        if len(drafts) > 1:
+            raise ValueError(f"Multiple draft releases exist for {tag}")
+        if drafts:
+            return drafts[0]
+        return None
 
     def release(self, tag):
         suffix = "latest" if tag == "latest" else "tags/" + urllib.parse.quote(tag, safe="")
@@ -100,7 +130,7 @@ def download(url: str, expected: str | None = None) -> bytes:
             if expected and digest(data) != expected:
                 raise ValueError("Downloaded asset SHA-256 does not match")
             return data
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, http.client.IncompleteRead):
             if attempt == 5:
                 raise
             time.sleep(min(2 ** attempt, 15))
@@ -139,10 +169,17 @@ def validate_assets(directory: Path, expected_version: str, commit: str) -> dict
     guidance = json.loads((directory / "dalamud-development.manifest.json").read_text(encoding="utf-8"))
     if digest((directory / "dalamud-development-skill.zip").read_bytes()) != guidance["archiveSha256"]:
         raise ValueError("Guidance archive hash mismatch")
+    guidance_payload = json.loads((directory / "dalamud-development.payload.json").read_text(encoding="utf-8"))
+    if guidance_payload.get("manifest") != guidance:
+        raise ValueError("Guidance payload manifest does not match manifest.json")
     with zipfile.ZipFile(directory / "dalamud-mcp-bridge.zip") as archive:
+        if archive.testzip() is not None:
+            raise ValueError("Corrupt bridge package")
         for name in ("dalamud-mcp-bridge.exe", "dalamud-mcp-bridge.dll",
                      "dalamud-mcp-bridge.deps.json", "dalamud-mcp-bridge.runtimeconfig.json"):
             archive.getinfo(name)
+        if not archive.read("dalamud-mcp-bridge.exe").startswith(b"MZ"):
+            raise ValueError("Bridge executable is not a PE binary")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Expected an exact source commit")
     provenance = {"version": expected_version, "sourceCommit": commit,
@@ -157,16 +194,30 @@ def plan(project: Path, output: Path, sync_only: bool, publish_allowed: bool, cl
     publish = False
     if publish_allowed:
         client = client or GitHub()
-        try:
-            release = client.release("v" + value)
+        if hasattr(client, "find_release"):
+            release = client.find_release("v" + value)
+        else:
+            try:
+                release = client.release("v" + value)
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                release = None
+        if release is None:
+            publish = True
+        else:
             publish = bool(release["draft"])
             if release["prerelease"]:
                 raise ValueError("A prerelease cannot be published to the stable index")
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            publish = True
         if publish:
+            resolved_project = project.resolve()
+            if len(resolved_project.parents) >= 3 and resolved_project.parent.name == "DalamudMCP" and resolved_project.parents[1].name == "src":
+                notes = resolved_project.parents[2] / f"docs/release-{value}.md"
+                if not notes.is_file():
+                    raise ValueError(f"Missing release notes file: {notes}")
+                body = notes.read_text(encoding="utf-8")
+                if "## 简体中文" not in body or "## English" not in body:
+                    raise ValueError(f"Bilingual release notes are required in {notes}")
             try:
                 latest = client.release("latest")
                 if version(latest["tag_name"].removeprefix("v")) >= version(value):
@@ -182,7 +233,11 @@ def plan(project: Path, output: Path, sync_only: bool, publish_allowed: bool, cl
 
 def publish_assets(directory: Path, expected_version: str, commit: str, notes: Path, client=None):
     client = client or GitHub()
+    provenance_path = directory / "release-provenance.json"
+    existing_provenance = json.loads(provenance_path.read_text(encoding="utf-8")) if provenance_path.is_file() else None
     provenance = validate_assets(directory, expected_version, commit)
+    if existing_provenance is not None and existing_provenance != provenance:
+        raise ValueError("Existing release-provenance.json does not match validated assets")
     body = notes.read_text(encoding="utf-8")
     if "## 简体中文" not in body or "## English" not in body:
         raise ValueError("Bilingual release notes are required")
@@ -197,11 +252,16 @@ def publish_assets(directory: Path, expected_version: str, commit: str, notes: P
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
-    try:
-        release = client.release(tag)
-    except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise
+    if hasattr(client, "find_release"):
+        release = client.find_release(tag)
+    else:
+        try:
+            release = client.release(tag)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            release = None
+    if release is None:
         release = client.request(f"/repos/{SOURCE}/releases", {
             "tag_name": tag, "target_commitish": commit, "name": tag,
             "body": body, "draft": True, "prerelease": False,
@@ -212,6 +272,11 @@ def publish_assets(directory: Path, expected_version: str, commit: str, notes: P
     for name in (*ASSETS, "release-provenance.json"):
         data = (directory / name).read_bytes()
         asset = known.get(name)
+        if asset is not None and asset.get("state") not in (None, "uploaded"):
+            if not release["draft"]:
+                raise ValueError("Refusing to modify an already published release")
+            client.request(f"/repos/{SOURCE}/releases/assets/{asset['id']}", method="DELETE")
+            asset = None
         if asset is None:
             if not release["draft"]:
                 raise ValueError("Refusing to modify an already published release")
@@ -272,9 +337,14 @@ def update_distribution(root: Path, manifest: dict, record: dict) -> None:
                 raise ValueError("Same-version package hash changed")
     write_json(current_path, manifest)
     write_json(folder / "release.json", record)
-    spec = importlib.util.spec_from_file_location("distribution_generator", root / "generate_pluginmaster.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    prev_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location("distribution_generator", root / "generate_pluginmaster.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = prev_bytecode
     module.generate(root, "main")
     verify_index(json.loads((root / "pluginmaster.json").read_text(encoding="utf-8")), manifest, record)
 
@@ -322,16 +392,16 @@ def sync(root: Path, tag: str, push: bool, client=None):
             git(root, "commit", "-m", f"Publish DalamudMCP {record['version']} from verified Release")
             commit = git(root, "rev-parse", "HEAD")
             result = subprocess.run(["git", "-C", str(root), "push", "origin", "HEAD:main"],
-                                    text=True, capture_output=True)
+                                    text=True, encoding="utf-8", errors="replace", capture_output=True)
             if result.returncode:
                 # Discard ONLY the unpublished commit this routine just created,
                 # after checking its parent and touched paths. Preserve others.
                 touched = set(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).splitlines())
                 if touched - set(paths) or git(root, "status", "--porcelain"):
-                    raise RuntimeError("Push failed with unexpected checkout changes")
+                    raise RuntimeError(f"Push failed with unexpected checkout changes: {result.stderr.strip()}")
                 git(root, "reset", "--hard", commit + "^")
                 if attempt == 4:
-                    raise RuntimeError("Distribution push failed after five attempts")
+                    raise RuntimeError(f"Distribution push failed after five attempts: {result.stderr.strip()}")
                 time.sleep(3)
                 continue
         git(root, "fetch", "origin", "main")

@@ -7,7 +7,7 @@
     <Compile Include="../../src/DalamudMCP/Tools/ItemHoldings.cs" Link="ItemHoldings.cs" />
     <Compile Include="../../src/DalamudMCP/Tools/InventoryContainerRead.cs" Link="InventoryContainerRead.cs" />
     <Compile Include="../../src/DalamudMCP/MemoryProbe.cs" Link="MemoryProbe.cs" />
-    <Reference Include="FFXIVClientStructs"><HintPath>$(AppData)/XIVLauncherCN/addon/Hooks/dev/FFXIVClientStructs.dll</HintPath></Reference>
+    <Reference Include="FFXIVClientStructs"><HintPath>$(DalamudDir)/FFXIVClientStructs.dll</HintPath></Reference>
     <Compile Include="../../src/DalamudMCP/Mcp/Json.cs" Link="Json.cs" />
     <Compile Include="../../src/DalamudMCP/Mcp/ToolRegistry.cs" Link="ToolRegistry.cs" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />

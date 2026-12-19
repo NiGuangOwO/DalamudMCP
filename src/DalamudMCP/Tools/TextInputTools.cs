@@ -100,12 +100,14 @@ internal static unsafe class TextInputTools
         if (args["componentId"] != null) throw new ToolException("use componentPath, not componentId");
         var path = AddonProbeTools.ReadComponentPath(args);
         var name = args.Value<string>("addon")!;
-        var unit = UiTools.ResolveAddon(name, null);
-        var owner = MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)unit, out _);
-        if (!owner.HasValue || !unit->IsReady || !unit->IsVisible || unit->NameString != name)
-            throw new ToolException("exact addon is unavailable, not ready or hidden");
+        var unit = UiTools.ResolveObservedAddon(new JObject
+        {
+            ["addon"] = name,
+            ["addonId"] = expectedId.HasValue ? new JValue(expectedId.Value) : null,
+        });
         var addonId = unit->Id;
-        if (expectedId.HasValue && expectedId.Value != addonId) throw new ToolException("expectedAddonId no longer matches");
+        if (UiTools.ScopeVisibility(unit, path) != true)
+            throw new ToolException("TextInput component scope is hidden or unknown");
         var node = AddonProbeTools.FindNode(unit, id, componentPath: path);
         if (!TryReadInput((nint)node, (nint)unit, out var component, out var before) || !IsUsable((nint)node))
             throw new ToolException("TextInput is unreadable, ambiguous, hidden, disabled or has mismatched ownership");

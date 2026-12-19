@@ -129,8 +129,12 @@ internal sealed class DalamudLogHub : IDisposable
     public void Dispose()
     {
         lock (gate) running = false;
-        if (subscribed && sink is not null && logLine is not null)
-            logLine.GetRemoveMethod(true)?.Invoke(sink, new object[] { handler });
+        try
+        {
+            if (subscribed && sink is not null && logLine is not null)
+                logLine.GetRemoveMethod(true)?.Invoke(sink, new object[] { handler });
+        }
+        catch { /* best-effort teardown during plugin unload */ }
         subscribed = false;
         sink = null;
         logLine = null;

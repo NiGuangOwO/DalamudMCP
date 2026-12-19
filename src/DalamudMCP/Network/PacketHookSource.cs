@@ -17,6 +17,7 @@ internal sealed unsafe class PacketHookSource
     private Hook<ZoneClient.Delegates.SendPacket>? send;
     private Hook<ReceiveDelegate>? receive;
     private volatile PacketCapture? capture;
+    private int inFlight;
     private (nint Send, nint Receive, string? Error)? validated;
     private delegate byte ReceiveDelegate(ZoneClient* client, nint output);
 
@@ -101,28 +102,50 @@ internal sealed unsafe class PacketHookSource
 
     private bool Send(ZoneClient* client, nint packet, uint a3, uint a4, bool a5)
     {
-        var current = capture;
+        System.Threading.Interlocked.Increment(ref inFlight);
         try
         {
-            if (current?.Active == true && svc.Config.AllowMutatingTools)
-                NativePacketReader.Send(current, (ulong)packet);
+            var current = capture;
+            try
+            {
+                if (current?.Active == true && svc.Config.AllowMutatingTools)
+                    NativePacketReader.Send(current, (ulong)packet);
+            }
+            catch (Exception) { current?.Invalid(); }
+            var currentHook = System.Threading.Volatile.Read(ref send);
+            if (currentHook is null) return false;
+            try { return currentHook.Original(client, packet, a3, a4, a5); }
+            catch { return false; }
         }
-        catch (Exception) { current?.Invalid(); }
-        return send!.Original(client, packet, a3, a4, a5);
+        finally
+        {
+            System.Threading.Interlocked.Decrement(ref inFlight);
+        }
     }
 
     private byte Receive(ZoneClient* client, nint output)
     {
-        // The dequeue result is owned by the caller until its subsequent dispatch/free.
-        var result = receive!.Original(client, output);
-        var current = capture;
+        System.Threading.Interlocked.Increment(ref inFlight);
         try
         {
-            if (result != 0 && current?.Active == true && svc.Config.AllowMutatingTools)
-                NativePacketReader.Receive(current, (ulong)output);
+            var currentHook = System.Threading.Volatile.Read(ref receive);
+            if (currentHook is null) return 0;
+            byte result;
+            try { result = currentHook.Original(client, output); }
+            catch { return 0; }
+            var current = capture;
+            try
+            {
+                if (result != 0 && current?.Active == true && svc.Config.AllowMutatingTools)
+                    NativePacketReader.Receive(current, (ulong)output);
+            }
+            catch (Exception) { current?.Invalid(); }
+            return result;
         }
-        catch (Exception) { current?.Invalid(); }
-        return result;
+        finally
+        {
+            System.Threading.Interlocked.Decrement(ref inFlight);
+        }
     }
 
     internal void Stop()
@@ -135,7 +158,13 @@ internal sealed unsafe class PacketHookSource
     internal void Dispose()
     {
         Stop();
-        send?.Dispose(); receive?.Dispose(); send = null; receive = null;
+        var deadline = Environment.TickCount64 + 250;
+        while (System.Threading.Volatile.Read(ref inFlight) > 0 && Environment.TickCount64 < deadline)
+            System.Threading.Thread.Yield();
+        var s = System.Threading.Interlocked.Exchange(ref send, null);
+        var r = System.Threading.Interlocked.Exchange(ref receive, null);
+        try { s?.Dispose(); } catch { }
+        try { r?.Dispose(); } catch { }
         validated = null;
     }
 }

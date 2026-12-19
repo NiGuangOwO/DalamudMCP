@@ -154,7 +154,7 @@ internal static class MemoryTools
         const int maxRegions = 64;
         var regions = new JArray();
         var cursor = address;
-        var end = address + (ulong)length;
+        var end = address > ulong.MaxValue - (ulong)length ? ulong.MaxValue : address + (ulong)length;
         while (cursor < end && regions.Count < maxRegions)
         {
             var region = MemoryProbe.Query(cursor);
@@ -215,8 +215,8 @@ internal static class MemoryTools
             }
 
             var pointerBytes = MemoryProbe.TryReadBytes(current, 8, out var readError);
-            if (pointerBytes is null)
-                throw new ToolException($"failed to read pointer at 0x{current:X}: {readError}");
+            if (pointerBytes is null || pointerBytes.Length < 8)
+                throw new ToolException($"failed to read pointer at 0x{current:X}: {readError ?? "incomplete pointer read"}");
 
             var pointed = MemoryProbe.ReadPointer(pointerBytes, 0);
             var target = pointed + (ulong)offset;
@@ -307,10 +307,11 @@ internal static class MemoryTools
         var limit = maxResults == 0 ? 4096 : maxResults;
 
         var scanner = svc.SigScanner;
+        var module = scanner.Module ?? throw new ToolException("game module information is unavailable");
         var matches = new List<IntPtr>();
         var resolvedText = section == "text" && maxResults == 1;
         var truncated = false;
-        var moduleBase = scanner.Module.BaseAddress.ToInt64();
+        var moduleBase = module.BaseAddress.ToInt64();
         var searchBase = scanner.SearchBase.ToInt64();
 
         try
@@ -327,9 +328,11 @@ internal static class MemoryTools
                     "text" => (scanner.TextSectionBase, scanner.TextSectionSize),
                     "data" => (scanner.DataSectionBase, scanner.DataSectionSize),
                     "rdata" => (scanner.RDataSectionBase, scanner.RDataSectionSize),
-                    "module" => (scanner.SearchBase, scanner.Module.ModuleMemorySize),
+                    "module" => (scanner.SearchBase, module.ModuleMemorySize),
                     _ => throw new ToolException("section must be one of: text, data, rdata, module"),
                 };
+                if (start == IntPtr.Zero || size <= 0)
+                    throw new ToolException($"section '{section}' is unavailable in this process");
                 var raw = ScanRangeBounded(start, size, signature, limit + 1);
                 truncated = raw.Count > limit;
                 foreach (var found in raw.Take(limit))
@@ -350,7 +353,7 @@ internal static class MemoryTools
         {
             var value = match.ToInt64();
             var offset = value - moduleBase;
-            var inModule = offset >= 0 && offset < scanner.Module.ModuleMemorySize;
+            var inModule = offset >= 0 && offset < module.ModuleMemorySize;
             array.Add(new JObject
             {
                 ["address"] = Hex((ulong)value),
@@ -510,9 +513,11 @@ internal static class MemoryTools
                 return new JObject { ["format"] = "utf16", ["text"] = utf16 };
 
             case "bool":
+                Require(bytes, 1, format);
                 return new JObject { ["format"] = "bool", ["value"] = bytes[0] != 0 };
 
             case "pointer":
+                Require(bytes, 8, format);
                 return new JObject
                 {
                     ["format"] = "pointer",

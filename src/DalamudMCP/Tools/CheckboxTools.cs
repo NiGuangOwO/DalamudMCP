@@ -80,9 +80,22 @@ internal static unsafe class CheckboxTools
 
     internal static void SetCheckedAndNotify(AtkResNode* node, nint component, bool desired, AtkEvent notification)
     {
+        if (MemoryProbe.Query((ulong)(nint)AtkComponentButton.MemberFunctionPointers.SetChecked)?.Executable != true)
+            throw new ToolException("native CheckBox.SetChecked entry point is unavailable");
         ((AtkComponentCheckBox*)component)->SetChecked(desired);
         if (!TryReadCheckbox((nint)node, out var afterComponent, out var after) || afterComponent != component || after != desired)
             throw new ToolException("native checkbox did not reach the requested state; notification was not sent");
+
+        var listener = notification.Listener;
+        if (listener is null)
+            throw new ToolException("checkbox notification listener is null");
+        var listenerCopy = MemoryProbe.TryReadStruct<AtkEventListener>((ulong)(nuint)listener, out _);
+        if (!listenerCopy.HasValue || listenerCopy.Value.VirtualTable is null)
+            throw new ToolException("checkbox notification listener vtable is unreadable");
+        var vtable = MemoryProbe.TryReadStruct<AtkEventListener.AtkEventListenerVirtualTable>((ulong)(nuint)listenerCopy.Value.VirtualTable, out _);
+        if (!vtable.HasValue || vtable.Value.ReceiveEvent is null ||
+            MemoryProbe.Query((ulong)(nuint)vtable.Value.ReceiveEvent)?.Executable != true)
+            throw new ToolException("checkbox notification ReceiveEvent entry point is unavailable");
 
         byte* evt = stackalloc byte[0x40];
         byte* data = stackalloc byte[0x40];
@@ -90,9 +103,7 @@ internal static unsafe class CheckboxTools
         new Span<byte>(data, 0x40).Clear();
         *(AtkEvent*)evt = notification;
         ((AtkEvent*)evt)->NextEvent = null;
-        var listener = notification.Listener;
-        var vtable = (AtkEventListener.AtkEventListenerVirtualTable*)listener->VirtualTable;
-        vtable->ReceiveEvent(listener, AtkEventType.ButtonClick, (int)notification.Param, (AtkEvent*)evt, (AtkEventData*)data);
+        vtable.Value.ReceiveEvent(listener, AtkEventType.ButtonClick, (int)notification.Param, (AtkEvent*)evt, (AtkEventData*)data);
     }
 
     private static object Set(JObject args)
@@ -103,24 +114,23 @@ internal static unsafe class CheckboxTools
         var name = args.Value<string>("addon") ?? "";
         if (name.Length == 0 || args["nodeId"]?.Type != JTokenType.Integer)
             throw new ToolException("addon and integer nodeId are required");
-        var unit = UiTools.ResolveAddon(name, null);
-        if (unit == null || !unit->IsReady || !unit->IsVisible || unit->NameString != name)
-            throw new ToolException("exact addon is unavailable, not ready or hidden");
+        var unit = UiTools.ResolveObservedAddon(new JObject
+        {
+            ["addon"] = name,
+            ["addonId"] = args["expectedAddonId"] is { Type: not JTokenType.Null } idTok ? idTok.DeepClone() : null,
+        });
         var unitCopy = MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)unit, out _);
         if (!unitCopy.HasValue) throw new ToolException("unreadable addon");
-        var uld = unitCopy.Value.UldManager;
-        if (args.Value<uint?>("componentId") is { } scope)
-        {
-            var parent = Find(uld, scope);
-            var parentCopy = MemoryProbe.TryReadStruct<AtkComponentNode>((ulong)parent, out _);
-            if (!parentCopy.HasValue || (int)parentCopy.Value.Type < 1000)
-                throw new ToolException("component scope is unavailable");
-            var parentControl = MemoryProbe.TryReadStruct<AtkComponentBase>((ulong)parentCopy.Value.Component, out _);
-            if (!parentControl.HasValue || parentControl.Value.OwnerNode != (AtkComponentNode*)parent)
-                throw new ToolException("invalid component scope ownership");
-            uld = parentControl.Value.UldManager;
-        }
-        var node = Find(uld, args.Value<uint>("nodeId"));
+        uint[]? scopePath = null;
+        if (args["componentPath"] != null)
+            scopePath = AddonProbeTools.ReadComponentPath(args);
+        else if (args.Value<uint?>("componentId") is { } scope)
+            scopePath = new[] { scope };
+        if (UiTools.ScopeVisibility(unit, scopePath) != true)
+            throw new ToolException("checkbox component scope is hidden or unknown");
+        if (!uint.TryParse(args["nodeId"]!.ToString(), out var requestedNodeId))
+            throw new ToolException("nodeId must be an unsigned integer");
+        var node = AddonProbeTools.FindNode(unit, requestedNodeId, componentPath: scopePath);
         if (!TryReadCheckbox((nint)node, out var component, out var before))
             throw new ToolException("node is not a readable CheckBox owned by this component node");
         var current = node;
@@ -135,23 +145,13 @@ internal static unsafe class CheckboxTools
         }
         if (expected.HasValue && expected.Value != before) throw new ToolException("expectedChecked no longer matches");
         // Capture the registered notification before SetChecked can update UI state.
-        var notification = FindButtonClickNotification(node, (AtkEventListener*)unit).Param;
+        var notification = FindButtonClickNotification(node, (AtkEventListener*)unit);
         var addonId = unit->Id; var nodeId = node->NodeId;
         var changed = !dryRun && before != desired;
         if (changed)
-        {
-            ((AtkComponentCheckBox*)component)->SetChecked(desired);
-            if (!TryReadCheckbox((nint)node, out var afterComponent, out var after) || afterComponent != component || after != desired)
-                throw new ToolException("native checkbox did not reach the requested state; notification was not sent");
-            byte* evt = stackalloc byte[0x40]; byte* data = stackalloc byte[0x40];
-            new Span<byte>(evt, 0x40).Clear(); new Span<byte>(data, 0x40).Clear();
-            *(AtkResNode**)evt = node;
-            *(AtkEventTarget**)(evt + 8) = (AtkEventTarget*)node;
-            *(AtkEventListener**)(evt + 16) = (AtkEventListener*)unit;
-            unit->ReceiveEvent(AtkEventType.ButtonClick, (int)notification, (AtkEvent*)evt, (AtkEventData*)data);
-        }
+            SetCheckedAndNotify(node, component, desired, notification);
         return new JObject { ["addon"] = name, ["addonId"] = addonId, ["nodeId"] = nodeId,
             ["dryRun"] = dryRun, ["before"] = before, ["checked"] = changed ? desired : before,
-            ["changed"] = changed, ["notificationDispatched"] = changed, ["eventParam"] = notification };
+            ["changed"] = changed, ["notificationDispatched"] = changed, ["eventParam"] = notification.Param };
     }
 }

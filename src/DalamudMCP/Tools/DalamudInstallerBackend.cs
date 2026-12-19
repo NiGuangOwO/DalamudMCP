@@ -68,6 +68,7 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
         foreach (var name in new[] { "InternalName", "EffectiveVersion", "IsLoaded", "IsDev", "State", "Manifest", "HasEverStartedLoad" }) RequireProperty(local, name);
         var manifest = RequireProperty(local, "Manifest").PropertyType;
         if (manifest.GetProperty("ScheduledForDeletion") is null) throw new ToolException("unsupported local manifest deletion state");
+        if (manifest.GetProperty("InstalledFromUrl") is null) throw new ToolException("unsupported local manifest source state");
         _ = Enum.Parse(disposal, "WaitBeforeDispose");
     }
 
@@ -158,7 +159,8 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
             return new JObject { ["name"] = Clip(String(p, "Name"), 256), ["internalName"] = Clip(String(p, "InternalName"), 128),
                 ["repositoryUrl"] = String(repo, "PluginMasterUrl"), ["repositoryState"] = String(repo, "State"),
                 ["version"] = String(p, "AssemblyVersion"), ["testingVersion"] = String(p, "TestingAssemblyVersion"),
-                ["testingExclusive"] = Get(p, "IsTestingExclusive") is true, ["apiLevel"] = JToken.FromObject(Get(p, "DalamudApiLevel")!),
+                ["testingExclusive"] = Get(p, "IsTestingExclusive") is true,
+                ["apiLevel"] = Get(p, "DalamudApiLevel") is { } baseApi ? JToken.FromObject(baseApi) : null,
                 ["testingApiLevel"] = Get(p, "TestingDalamudApiLevel") is { } api ? JToken.FromObject(api) : null,
                 ["installed"] = installed.Any(i => string.Equals(String(i, "InternalName"), String(p, "InternalName"), StringComparison.OrdinalIgnoreCase)) };
         }).OrderBy(p => p.Value<string>("internalName"), StringComparer.Ordinal).ThenBy(p => p.Value<string>("repositoryUrl"), StringComparer.Ordinal).ToArray();

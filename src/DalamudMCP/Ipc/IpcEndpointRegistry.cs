@@ -54,7 +54,23 @@ public sealed class IpcEndpointRegistry
     /// <summary>The persisted plugin config may pre-populate this list.</summary>
     public IpcEndpointRegistry(IEnumerable<IpcEndpoint>? initial = null)
     {
-        if (initial is not null) endpoints.AddRange(initial);
+        if (initial is null) return;
+        foreach (var item in initial)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.PluginName) || string.IsNullOrWhiteSpace(item.MethodName)) continue;
+            var normalized = IpcSignatures.Normalize(item.Signature);
+            if (normalized is null) continue;
+            endpoints.RemoveAll(e =>
+                e.PluginName.Equals(item.PluginName, StringComparison.OrdinalIgnoreCase) &&
+                e.MethodName.Equals(item.MethodName, StringComparison.OrdinalIgnoreCase));
+            endpoints.Add(new IpcEndpoint
+            {
+                PluginName = item.PluginName,
+                MethodName = item.MethodName,
+                Signature = normalized,
+                Description = string.IsNullOrWhiteSpace(item.Description) ? null : item.Description,
+            });
+        }
     }
 
     public static string Key(IpcEndpoint e) => $"{e.PluginName}.{e.MethodName}";
@@ -73,7 +89,9 @@ public sealed class IpcEndpointRegistry
 
         lock (gate)
         {
-            endpoints.RemoveAll(e => string.Equals(Key(e), $"{pluginName}.{methodName}", StringComparison.OrdinalIgnoreCase));
+            endpoints.RemoveAll(e =>
+                e.PluginName.Equals(pluginName, StringComparison.OrdinalIgnoreCase) &&
+                e.MethodName.Equals(methodName, StringComparison.OrdinalIgnoreCase));
             var endpoint = new IpcEndpoint
             {
                 PluginName = pluginName,

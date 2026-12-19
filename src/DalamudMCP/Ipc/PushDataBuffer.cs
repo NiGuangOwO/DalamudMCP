@@ -18,6 +18,16 @@ public sealed class PushDataEntry
     public long Timestamp { get; set; }
 }
 
+/// <summary>Immutable snapshot of a subscription's counters and metadata.</summary>
+public readonly record struct PushDataSubscriptionSnapshot(
+    string Key,
+    int Capacity,
+    long Cursor,
+    long Dropped,
+    long Received,
+    int Pending,
+    long Created);
+
 /// <summary>
 /// A named, retained stream carved out of the push channel. Payloads tagged with the
 /// subscription's key are mirrored into its own queue as they arrive, so a client can
@@ -29,19 +39,22 @@ public sealed class PushDataSubscription
 
     public int Capacity { get; init; }
 
-    /// <summary>Entries waiting to be drained, oldest first.</summary>
-    public Queue<PushDataEntry> Pending { get; } = new();
+    /// <summary>Entries waiting to be drained, oldest first (accessed only under buffer lock).</summary>
+    internal Queue<PushDataEntry> Pending { get; } = new();
 
     /// <summary>Id of the most recent entry handed to a poll.</summary>
-    public long Cursor { get; set; }
+    public long Cursor { get; internal set; }
 
     /// <summary>Payloads evicted by the capacity cap before any poll took them.</summary>
-    public long Dropped { get; set; }
+    public long Dropped { get; internal set; }
 
     /// <summary>Payloads accepted since the subscription was created.</summary>
-    public long Received { get; set; }
+    public long Received { get; internal set; }
 
     public long Created { get; init; }
+
+    internal PushDataSubscriptionSnapshot Snapshot() =>
+        new(Key, Capacity, Cursor, Dropped, Received, Pending.Count, Created);
 }
 
 /// <summary>
@@ -52,6 +65,9 @@ public sealed class PushDataSubscription
 /// </summary>
 public sealed class PushDataBuffer
 {
+    public const int MaxSubscriptions = 64;
+    public const int MaxKeyLength = 256;
+
     private readonly ConcurrentQueue<PushDataEntry> queue = new();
     private readonly Dictionary<string, PushDataSubscription> subscriptions = new(StringComparer.Ordinal);
     private readonly object subscriptionLock = new();
@@ -104,11 +120,18 @@ public sealed class PushDataBuffer
     /// Starts retaining payloads for <paramref name="key"/>. Repeated calls for the same
     /// key keep the existing queue rather than duplicating it.
     /// </summary>
-    public PushDataSubscription Subscribe(string key, int capacity)
+    public (PushDataSubscriptionSnapshot Snapshot, bool AlreadyExisted) SubscribeSnapshot(string key, int capacity)
     {
+        if (key.Length > MaxKeyLength)
+            throw new ArgumentException($"subscription key exceeds {MaxKeyLength} characters");
+
         lock (subscriptionLock)
         {
-            if (subscriptions.TryGetValue(key, out var existing)) return existing;
+            if (subscriptions.TryGetValue(key, out var existing))
+                return (existing.Snapshot(), true);
+
+            if (subscriptions.Count >= MaxSubscriptions)
+                throw new InvalidOperationException($"maximum of {MaxSubscriptions} active subscriptions reached; unsubscribe unused keys first");
 
             var subscription = new PushDataSubscription
             {
@@ -118,7 +141,7 @@ public sealed class PushDataBuffer
                 Created = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             };
             subscriptions[key] = subscription;
-            return subscription;
+            return (subscription.Snapshot(), false);
         }
     }
 
@@ -131,32 +154,32 @@ public sealed class PushDataBuffer
         }
     }
 
-    public PushDataSubscription? Find(string key)
+    public int SubscriptionCount
     {
-        lock (subscriptionLock)
-        {
-            return subscriptions.TryGetValue(key, out var subscription) ? subscription : null;
-        }
+        get { lock (subscriptionLock) return subscriptions.Count; }
     }
 
-    public List<PushDataSubscription> Subscriptions()
+    public List<PushDataSubscriptionSnapshot> Subscriptions()
     {
         lock (subscriptionLock)
         {
-            return subscriptions.Values.OrderBy(s => s.Key, StringComparer.Ordinal).ToList();
+            return subscriptions.Values
+                .OrderBy(s => s.Key, StringComparer.Ordinal)
+                .Select(s => s.Snapshot())
+                .ToList();
         }
     }
 
     /// <summary>
     /// Drains up to <paramref name="maxItems"/> retained entries for <paramref name="key"/>,
-    /// oldest first. Drained entries are removed; whatever is left stays for the next poll.
+    /// oldest first, returning a consistent post-drain snapshot.
     /// </summary>
-    public List<PushDataEntry> Poll(string key, int maxItems)
+    public (List<PushDataEntry> Entries, PushDataSubscriptionSnapshot Snapshot)? PollSnapshot(string key, int maxItems)
     {
         var drained = new List<PushDataEntry>();
         lock (subscriptionLock)
         {
-            if (!subscriptions.TryGetValue(key, out var subscription)) return drained;
+            if (!subscriptions.TryGetValue(key, out var subscription)) return null;
 
             while (drained.Count < maxItems && subscription.Pending.Count > 0)
             {
@@ -164,9 +187,9 @@ public sealed class PushDataBuffer
                 subscription.Cursor = entry.Id;
                 drained.Add(entry);
             }
-        }
 
-        return drained;
+            return (drained, subscription.Snapshot());
+        }
     }
 
     public int Count => queue.Count;

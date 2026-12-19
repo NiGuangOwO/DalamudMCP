@@ -1,6 +1,7 @@
 """Synchronize only the selected DalamudMCP skill. Python 3.9+, standard library only."""
 import argparse
 import base64
+import datetime as dt
 import hashlib
 import io
 import json
@@ -123,7 +124,15 @@ def synchronize(payload, target, apply=False):
         raise ValueError('Target must be the exact selected ' + NAME + ' directory')
     guard(target)
     state_bytes = read_file(target / STATE, 128 * 1024)
-    state = json.loads(state_bytes) if state_bytes else None
+    if state_bytes is not None:
+        try:
+            state = json.loads(state_bytes)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {'status': 'conflict', 'reason': 'unknown_or_newer_managed_revision', 'changed': False}
+        if not isinstance(state, dict):
+            return {'status': 'conflict', 'reason': 'unknown_or_newer_managed_revision', 'changed': False}
+    else:
+        state = None
     allowed = {b['revision']: b['files'] for b in baselines}
     allowed[manifest['revision']] = manifest['files']
     all_names = set(files)
@@ -141,7 +150,10 @@ def synchronize(payload, target, apply=False):
     actual = {name: read_file(target / name, 256 * 1024) for name in all_names}
 
     def matches(hashes):
-        return all(actual.get(k) is not None and digest(canonical(actual[k])) == v for k, v in hashes.items())
+        try:
+            return all(actual.get(k) is not None and digest(canonical(actual[k])) == v for k, v in hashes.items())
+        except UnicodeDecodeError:
+            return False
 
     if matches(manifest['files']) and (not state or state['revision'] == manifest['revision']):
         return {'status': 'current', 'revision': manifest['revision'], 'changed': False}
@@ -155,7 +167,15 @@ def synchronize(payload, target, apply=False):
     else:
         prior = {}
     # A new upstream path must not overwrite a pre-existing unmanaged file.
-    conflicts = [name for name in files if name not in prior and actual.get(name) is not None and canonical(actual[name]) != files[name]]
+    conflicts = []
+    for name in files:
+        if name in prior or actual.get(name) is None:
+            continue
+        try:
+            if canonical(actual[name]) != files[name]:
+                conflicts.append(name)
+        except UnicodeDecodeError:
+            conflicts.append(name)
     if conflicts:
         return {'status': 'conflict', 'reason': 'unmanaged_path_collision', 'files': sorted(conflicts), 'changed': False}
     changes = {name: data for name, data in files.items() if actual.get(name) != data}
@@ -172,11 +192,62 @@ def synchronize(payload, target, apply=False):
     target.mkdir(parents=True, exist_ok=True)
     guard(target)
     lock = target / LOCK
-    try:
-        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
+    def acquire_lock():
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if is_stale_lock(lock):
+                lock.unlink(missing_ok=True)
+                try:
+                    fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    return None
+            else:
+                return None
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump({'pid': os.getpid(), 'createdAt': dt.datetime.now(dt.timezone.utc).isoformat()}, stream)
+        return True
+
+    def is_stale_lock(path, max_age_seconds=300):
+        try:
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                return False
+            age = dt.datetime.now(dt.timezone.utc).timestamp() - info.st_mtime
+            if age < max_age_seconds:
+                return False
+            raw = path.read_text(encoding='utf-8')
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                return False
+            pid = data.get('pid')
+            if isinstance(pid, int) and pid > 0:
+                if os.name == 'nt':
+                    import ctypes
+                    kernel32 = ctypes.windll.kernel32
+                    handle = kernel32.OpenProcess(0x1000, False, pid)
+                    if not handle:
+                        return kernel32.GetLastError() == 87
+                    try:
+                        exit_code = ctypes.c_ulong()
+                        if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                            return exit_code.value != 259
+                        return False
+                    finally:
+                        kernel32.CloseHandle(handle)
+                try:
+                    os.kill(pid, 0)
+                    return False
+                except ProcessLookupError:
+                    return True
+                except PermissionError:
+                    return False
+            return True
+        except Exception:
+            return False
+
+    if not acquire_lock():
         return {'status': 'busy', 'changed': False}
-    os.close(fd)
     written = []
 
     def write(name, data):

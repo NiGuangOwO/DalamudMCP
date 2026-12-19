@@ -350,7 +350,7 @@ internal static partial class ImGuiInputTools
     private static Action<InjectionJob> StepKey(ImGuiKey key, bool down) => job =>
     {
         if (down) ValidateTarget(job, true);
-        if (!down && !HeldKeys.ContainsKey(key)) throw new ToolException("key is not agent-owned");
+        if (!down && job.Kind == "key" && !HeldKeys.ContainsKey(key)) throw new ToolException("key is not agent-owned");
         ImGui.GetIO().AddKeyEvent(key, down);
         if (down) { job.Keys.Add(key); HeldKeys[key] = Environment.TickCount64 + job.HoldMs; heldBaseline ??= job.Baseline; }
         else { job.Keys.Remove(key); HeldKeys.Remove(key); }
@@ -378,6 +378,19 @@ internal static partial class ImGuiInputTools
         var token = args[name];
         if (token is null || token.Type == JTokenType.Null)
             throw new ToolException($"missing required parameter: {name}");
+        if (token.Type is not (JTokenType.Integer or JTokenType.Float))
+            throw new ToolException($"{name} must be a number");
+        var value = token.Value<float>();
+        if (!float.IsFinite(value)) throw new ToolException($"{name} must be finite");
+        return value;
+    }
+
+    private static float OptionalFiniteFloat(JObject args, string name, float fallback)
+    {
+        var token = args[name];
+        if (token is null || token.Type == JTokenType.Null) return fallback;
+        if (token.Type is not (JTokenType.Integer or JTokenType.Float))
+            throw new ToolException($"{name} must be a number");
         var value = token.Value<float>();
         if (!float.IsFinite(value)) throw new ToolException($"{name} must be finite");
         return value;
@@ -441,8 +454,8 @@ internal static partial class ImGuiInputTools
                   && args["y"] is not null && args["y"]!.Type != JTokenType.Null;
         var x = hasPos ? RequireFloat(args, "x") : 0f;
         var y = hasPos ? RequireFloat(args, "y") : 0f;
-        var dx = args["deltaX"]?.Value<float>() ?? 0f;
-        var dy = args["deltaY"]?.Value<float>() ?? -3f;
+        var dx = OptionalFiniteFloat(args, "deltaX", 0f);
+        var dy = OptionalFiniteFloat(args, "deltaY", -3f);
         var settle = ReadSettle(args, 2, 1, 240);
 
         var job = NewJob("mouse_scroll", (hasPos ? settle : 0) + 3);
@@ -477,9 +490,9 @@ internal static partial class ImGuiInputTools
         var alt = args["alt"]?.Value<bool>() ?? false;
 
         var mods = new List<ImGuiKey>();
-        if (ctrl) mods.Add(ImGuiKey.LeftCtrl);
-        if (shift) mods.Add(ImGuiKey.LeftShift);
-        if (alt) mods.Add(ImGuiKey.LeftAlt);
+        if (ctrl && key != ImGuiKey.LeftCtrl) mods.Add(ImGuiKey.LeftCtrl);
+        if (shift && key != ImGuiKey.LeftShift) mods.Add(ImGuiKey.LeftShift);
+        if (alt && key != ImGuiKey.LeftAlt) mods.Add(ImGuiKey.LeftAlt);
 
         var job = NewJob("key_press", mods.Count * 2 + 3);
         job.Result["key"] = key.ToString();

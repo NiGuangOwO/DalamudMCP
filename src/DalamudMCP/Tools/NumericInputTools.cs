@@ -70,12 +70,12 @@ internal static unsafe class NumericInputTools
         if (args["componentId"] != null) throw new ToolException("use componentPath, not componentId");
         var path = AddonProbeTools.ReadComponentPath(args);
         var name = args.Value<string>("addon")!;
-        var unit = UiTools.ResolveAddon(name, null);
-        if (!MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)unit, out _).HasValue ||
-            !unit->IsVisible || !unit->IsReady || unit->NameString != name)
-            throw new ToolException("exact addon is unavailable, hidden or not ready");
+        var unit = UiTools.ResolveObservedAddon(new JObject
+        {
+            ["addon"] = name,
+            ["addonId"] = expectedId.HasValue ? new JValue(expectedId.Value) : null,
+        });
         var addonId = unit->Id;
-        if (expectedId.HasValue && expectedId.Value != addonId) throw new ToolException("expectedAddonId no longer matches");
         if (UiTools.ScopeVisibility(unit, path) != true) throw new ToolException("component scope is hidden or unknown");
         var node = AddonProbeTools.FindNode(unit, id, componentPath: path);
         if (!TryRead((nint)node, (nint)unit, out var component, out var before, out var min, out var max))

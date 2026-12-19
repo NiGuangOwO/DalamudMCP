@@ -12,8 +12,9 @@ internal static unsafe class PartyRosterTools
 {
     internal static object Extend(GameServices svc, JObject args, JObject local)
     {
-        if (args["scope"] != null && args["scope"]!.Type != JTokenType.String) throw new ToolException("scope must be a JSON string");
-        var scope = args.Value<string>("scope") ?? "auto";
+        if (args["scope"] is { Type: not JTokenType.Null } scopeTok && scopeTok.Type != JTokenType.String)
+            throw new ToolException("scope must be a JSON string");
+        var scope = args["scope"] is { Type: JTokenType.String } s ? s.Value<string>()! : "auto";
         if (scope is not ("auto" or "local" or "crossRealm")) throw new ToolException("scope must be auto, local or crossRealm");
         local["scope"] = scope;
         local["source"] = "Dalamud IPartyList";

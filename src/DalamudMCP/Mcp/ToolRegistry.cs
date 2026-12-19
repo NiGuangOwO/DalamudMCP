@@ -37,7 +37,7 @@ public sealed class McpTool
         ["name"] = Name,
         ["title"] = Title,
         ["description"] = Description,
-        ["inputSchema"] = InputSchema,
+        ["inputSchema"] = InputSchema.DeepClone(),
         ["annotations"] = new JObject
         {
             ["title"] = Title,

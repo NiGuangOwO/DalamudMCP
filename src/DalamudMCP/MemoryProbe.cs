@@ -17,8 +17,8 @@ namespace DalamudMCP;
 public static class MemoryProbe
 {
     private const uint MemCommit = 0x1000;
-    private const uint PageNoAccess = 0x01;
     private const uint PageGuard = 0x100;
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryBasicInformation
@@ -69,7 +69,10 @@ public static class MemoryProbe
             return null;
 
         var protect = mbi.Protect;
-        var readable = mbi.State == MemCommit && (protect & PageNoAccess) == 0 && (protect & PageGuard) == 0;
+        var baseProtect = protect & 0xFF;
+        var guarded = (protect & PageGuard) != 0;
+        var readable = mbi.State == MemCommit && !guarded &&
+            baseProtect is 0x02 or 0x04 or 0x08 or 0x20 or 0x40 or 0x80;
 
         return new RegionInfo
         {
@@ -78,32 +81,40 @@ public static class MemoryProbe
             RegionSize = (ulong)mbi.RegionSize.ToInt64(),
             Committed = mbi.State == MemCommit,
             Readable = readable,
-            Writable = IsWritable(protect),
-            Executable = IsExecutable(protect),
-            Guarded = (protect & PageGuard) != 0,
+            Writable = mbi.State == MemCommit && !guarded && IsWritable(baseProtect),
+            Executable = mbi.State == MemCommit && !guarded && IsExecutable(baseProtect),
+            Guarded = guarded,
             Protection = protect,
             ProtectionText = Describe(protect),
         };
     }
 
     private static bool IsWritable(uint p) =>
-        p is 0x04 or 0x08 or 0x40 or 0x80; // RW, WC, RWX, WCX
+        p is 0x04 or 0x40; // RW, RWX (copy-on-write excluded)
 
     private static bool IsExecutable(uint p) =>
         p is 0x10 or 0x20 or 0x40 or 0x80; // X, RX, RWX, WCX
 
-    private static string Describe(uint p) => p switch
+    private static string Describe(uint p)
     {
-        0x01 => "NOACCESS",
-        0x02 => "R",
-        0x04 => "RW",
-        0x08 => "WC",
-        0x10 => "X",
-        0x20 => "RX",
-        0x40 => "RWX",
-        0x80 => "WCX",
-        _ => $"0x{p:X}",
-    };
+        var baseP = p & 0xFF;
+        var label = baseP switch
+        {
+            0x01 => "NOACCESS",
+            0x02 => "R",
+            0x04 => "RW",
+            0x08 => "WC",
+            0x10 => "X",
+            0x20 => "RX",
+            0x40 => "RWX",
+            0x80 => "WCX",
+            _ => $"0x{baseP:X}",
+        };
+        if ((p & PageGuard) != 0) label += "|GUARD";
+        if ((p & 0x200) != 0) label += "|NOCACHE";
+        if ((p & 0x400) != 0) label += "|WRITECOMBINE";
+        return label;
+    }
 
     /// <summary>
     /// Reads <paramref name="length"/> bytes, refusing addresses that the OS does not
@@ -187,9 +198,9 @@ public static class MemoryProbe
         var span = nul >= 0 ? bytes.AsSpan(0, nul) : bytes.AsSpan();
         try
         {
-            return Encoding.UTF8.GetString(span);
+            return StrictUtf8.GetString(span);
         }
-        catch (ArgumentException)
+        catch (DecoderFallbackException)
         {
             // Invalid UTF-8: fall back to a lossless-ish decode so the agent still sees data.
             return Encoding.Latin1.GetString(span);

@@ -49,7 +49,10 @@ internal sealed class RuntimeCatalog : IDisposable
     }
     internal string Id(MemberInfo member)
     {
-        var id = member.Module.ModuleVersionId.ToString("N") + ":" + member.MetadataToken.ToString("X8");
+        string token;
+        try { token = member.MetadataToken.ToString("X8"); }
+        catch (InvalidOperationException) { token = "SYN_" + member.MemberType + "_" + member.Name + "_" + (member is MethodBase mb ? string.Join(",", mb.GetParameters().Select(p => p.ParameterType.Name)) : ""); }
+        var id = member.Module.ModuleVersionId.ToString("N") + ":" + token;
         if (members.Count < 32768) members[id] = member;
         else if (!members.ContainsKey(id)) throw new ToolException("Metadata budget reached; reload the plugin to reset");
         return id;
@@ -61,7 +64,11 @@ internal sealed class RuntimeCatalog : IDisposable
         return member;
     }
     internal static bool Scalar(Type type) => type.IsEnum || type.IsPrimitive || type == typeof(string) || type == typeof(decimal) || type == typeof(IntPtr) || type == typeof(UIntPtr);
-    internal JToken Export(object? value)
+    internal JToken Export(object? value) => ExportCore(value, retain: true);
+
+    private JToken ExportFilterValue(object? value) => ExportCore(value, retain: false);
+
+    private JToken ExportCore(object? value, bool retain)
     {
         if (value is null) return JValue.CreateNull();
         if (value is IntPtr ptr) return new JValue("0x" + ptr.ToInt64().ToString("X"));
@@ -69,7 +76,9 @@ internal sealed class RuntimeCatalog : IDisposable
         if (value is string text) return new JValue(text.Length <= 4096 ? text : text[..4096]);
         if (value is long or ulong) return new JValue(Convert.ToString(value, CultureInfo.InvariantCulture));
         if (Scalar(value.GetType())) return value.GetType().IsEnum ? new JValue(value.ToString()) : JToken.FromObject(value);
-        return new JObject { ["ref"] = Keep(value), ["type"] = value.GetType().FullName };
+        return retain
+            ? new JObject { ["ref"] = Keep(value), ["type"] = value.GetType().FullName }
+            : new JObject { ["type"] = value.GetType().FullName };
     }
     internal object? ConvertArgument(JToken? token, Type type)
     {
@@ -80,22 +89,25 @@ internal sealed class RuntimeCatalog : IDisposable
         }
         if (token is null || token.Type == JTokenType.Null)
             return !type.IsValueType || Nullable.GetUnderlyingType(type) is not null ? null : throw new ToolException("null is invalid for " + type);
-        if (type.IsPointer || type == typeof(IntPtr) || type == typeof(UIntPtr))
+        var underlying = Nullable.GetUnderlyingType(type);
+        var targetType = underlying ?? type;
+        if (targetType.IsPointer || targetType == typeof(IntPtr) || targetType == typeof(UIntPtr))
         {
             var address = NativeAccess.Address(token is JObject obj ? obj["address"] : token);
-            return type == typeof(UIntPtr) ? new UIntPtr(address) : new IntPtr(unchecked((long)address));
+            object ptr = targetType == typeof(UIntPtr) ? new UIntPtr(address) : new IntPtr(unchecked((long)address));
+            return ptr;
         }
-        if (!Scalar(type)) throw new ToolException("Only scalar JSON arguments and discovered object references are accepted");
-        if (type == typeof(string) && (token.Type != JTokenType.String || token.ToString().Length > 4096)) throw new ToolException("Expected string, at most 4096 characters");
-        if (type == typeof(bool) && token.Type != JTokenType.Boolean) throw new ToolException("Expected JSON boolean");
-        try { return type.IsEnum ? Enum.Parse(type, token.ToString(), false) : token.ToObject(type); }
+        if (!Scalar(targetType)) throw new ToolException("Only scalar JSON arguments and discovered object references are accepted");
+        if (targetType == typeof(string) && (token.Type != JTokenType.String || token.ToString().Length > 4096)) throw new ToolException("Expected string, at most 4096 characters");
+        if (targetType == typeof(bool) && token.Type != JTokenType.Boolean) throw new ToolException("Expected JSON boolean");
+        try { return targetType.IsEnum ? Enum.Parse(targetType, token.ToString(), false) : token.ToObject(targetType); }
         catch (Exception ex) { throw new ToolException("Invalid argument for " + type.Name + ": " + ex.Message); }
     }
     internal JObject Describe(Type type, string? filter, int offset, int limit, bool native = false)
     {
         var all = type.GetMembers(All).Where(m => m is FieldInfo or PropertyInfo or MethodInfo or EventInfo)
             .Where(m => string.IsNullOrEmpty(filter) || m.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(m => m.Name, StringComparer.Ordinal).ThenBy(m => m.MetadataToken).ToArray();
+            .OrderBy(m => m.Name, StringComparer.Ordinal).ThenBy(m => { try { return m.MetadataToken; } catch { return 0; } }).ToArray();
         var items = new JArray();
         foreach (var member in all.Skip(offset).Take(limit))
         {
@@ -130,14 +142,20 @@ internal sealed class RuntimeCatalog : IDisposable
             else if (value is IDictionary dictionary && dictionary.Contains(segment)) value = dictionary[segment];
             else
             {
-                var field = type.GetField(segment, All);
-                if (field is not null) value = field.GetValue(value);
-                else
+                try
                 {
-                    var property = type.GetProperty(segment, All);
-                    if (property is null || !property.CanRead || property.GetIndexParameters().Length != 0) throw new ToolException("Readable member not found: " + segment);
-                    value = property.GetValue(value);
+                    var field = type.GetField(segment, All);
+                    if (field is not null) value = field.GetValue(field.IsStatic ? null : value);
+                    else
+                    {
+                        var property = type.GetProperty(segment, All);
+                        if (property is null || !property.CanRead || property.GetIndexParameters().Length != 0) throw new ToolException("Readable member not found: " + segment);
+                        var isStatic = property.GetMethod?.IsStatic == true;
+                        value = property.GetValue(isStatic ? null : value);
+                    }
                 }
+                catch (AmbiguousMatchException) { throw new ToolException("Ambiguous member: " + segment); }
+                catch (TargetException ex) { throw new ToolException($"Cannot read '{segment}' on target: {ex.Message}"); }
             }
             if (value is null) return null;
             type = value.GetType();
@@ -178,7 +196,7 @@ internal sealed class RuntimeCatalog : IDisposable
             {
                 if (++scanned > 10000) { exhausted = false; break; }
                 if (item is null) continue;
-                if (where is not null && where.Properties().Any(p => !JToken.DeepEquals(Export(ReadPath(item,item.GetType(),p.Name)),p.Value))) continue;
+                if (where is not null && where.Properties().Any(p => !JToken.DeepEquals(ExportFilterValue(ReadPath(item, item.GetType(), p.Name)), p.Value))) continue;
                 if (matched++ < offset) continue;
                 if (rows.Count == limit) { exhausted = false; break; }
                 if (fields is null) rows.Add(Export(item));

@@ -369,28 +369,19 @@ internal static class UiTools
         if (nodeId is null)
             return Json.ToolError("missing required parameter: nodeId");
 
-        var node = FindBestInUld(unit, (uint)nodeId.Value, out var bestScore);
-        if (node is null || bestScore < 3)
-        {
-            var fromRoot = FindBestNode(unit->RootNode, (uint)nodeId.Value, out var rootScore);
-            if (rootScore > bestScore)
-            {
-                node = fromRoot;
-                bestScore = rootScore;
-            }
-        }
+        var node = FindBestInUld(unit, (uint)nodeId.Value, out _);
         if (node is null)
             return Json.ToolError($"no node with id {nodeId} was found in this addon");
 
-        var em = &node->AtkEventManager;
-        if (em->Event is null)
+        var nodeCopy = MemoryProbe.TryReadStruct<AtkResNode>((ulong)(nuint)node, out _);
+        if (!nodeCopy.HasValue || nodeCopy.Value.AtkEventManager.Event is null)
             return Json.ToolError($"node {nodeId} has no registered listeners");
 
-        var listener = em->Event->Listener;
-        if (listener is null)
-            return Json.ToolError($"node {nodeId}'s first registered event has a null listener");
+        var evtCopy = MemoryProbe.TryReadStruct<AtkEvent>((ulong)(nuint)nodeCopy.Value.AtkEventManager.Event, out _);
+        if (!evtCopy.HasValue || evtCopy.Value.Listener is null)
+            return Json.ToolError($"node {nodeId}'s first registered event has a null or unreadable listener");
 
-        return AtkEventProbe.EnableListener(unit, listener);
+        return AtkEventProbe.EnableListener(unit, evtCopy.Value.Listener);
     }
 
     // ---------------------------------------------------------------- handlers
@@ -820,48 +811,42 @@ internal static class UiTools
             IReadOnlySet<string> retainedNodeTexts)
     {
         var texts = new JArray();
-        var values = unit->AtkValuesSpan;
+        var valueCount = unit->AtkValues is null ? 0 : Math.Min((int)unit->AtkValuesCount, 4096);
         var strings = 0;
         var matches = 0;
         var duplicates = 0;
         var truncated = false;
         var textTruncated = false;
-        for (var i = 0; i < values.Length; i++)
+        for (var i = 0; i < valueCount; i++)
         {
-            try
+            var copied = MemoryProbe.TryReadStruct<AtkValue>((ulong)(nuint)(unit->AtkValues + i), out _);
+            if (!copied.HasValue) continue;
+            var value = copied.Value;
+            if (!IsStringValue(value.Type)) continue;
+            strings++;
+            var decoded = DecodeAddonValue(&value);
+            if (string.IsNullOrWhiteSpace(decoded)) continue;
+            if (contains is not null && !decoded.Contains(contains, StringComparison.OrdinalIgnoreCase)) continue;
+            matches++;
+            if (retainedNodeTexts.Contains(decoded))
             {
-                AtkValue* value;
-                fixed (AtkValue* p = &values[i]) value = p;
-                if (!IsStringValue(value->Type)) continue;
-                strings++;
-                var decoded = DecodeAddonValue(value);
-                if (string.IsNullOrWhiteSpace(decoded)) continue;
-                if (contains is not null && !decoded.Contains(contains, StringComparison.OrdinalIgnoreCase)) continue;
-                matches++;
-                if (retainedNodeTexts.Contains(decoded))
-                {
-                    duplicates++;
-                    continue;
-                }
-                var display = ClipText(decoded, maxTextLength, out var clipped);
-                if (texts.Count >= maxTexts) { truncated = true; continue; }
-                var row = new JObject
-                {
-                    ["text"] = display,
-                    ["index"] = i,
-                    ["type"] = value->Type.ToString(),
-                };
-                if (clipped)
-                {
-                    row["textTruncated"] = true;
-                    textTruncated = true;
-                }
-                texts.Add(row);
+                duplicates++;
+                continue;
             }
-            catch
+            var display = ClipText(decoded, maxTextLength, out var clipped);
+            if (texts.Count >= maxTexts) { truncated = true; continue; }
+            var row = new JObject
             {
-                // An unreadable value does not hide the rest of the addon text.
+                ["text"] = display,
+                ["index"] = i,
+                ["type"] = value.Type.ToString(),
+            };
+            if (clipped)
+            {
+                row["textTruncated"] = true;
+                textTruncated = true;
             }
+            texts.Add(row);
         }
         return (texts, strings, matches, duplicates, truncated, textTruncated);
     }
@@ -920,6 +905,13 @@ internal static class UiTools
         if (!unit->IsReady || !unit->IsVisible)
             return Json.ToolError("addon is not ready or is hidden");
 
+        if (!string.IsNullOrWhiteSpace(addonName) && addonIdArg is { Type: not JTokenType.Null } &&
+            !string.Equals(unit->NameString, addonName, StringComparison.OrdinalIgnoreCase))
+            return Json.ToolError($"addonId does not belong to '{addonName}' (found '{unit->NameString}')");
+
+        var addonSnapshotName = unit->NameString;
+        var addonSnapshotId = (int)unit->Id;
+
         // List-item shortcut: index into a list component dispatches the item event directly.
         if (indexArg is not null && nodeIdArg is null)
         {
@@ -929,14 +921,19 @@ internal static class UiTools
                 return Json.ToolError($"no visible list component with item index {index} was " +
                                       "found in this addon; list it with list_addon_elements");
 
+            if (!TryNative(list, out var listState) || !TryNative(listState.VirtualTable, out var listTable) ||
+                !TryExecutable((ulong)(nuint)listTable.SelectItem) ||
+                !TryExecutable((ulong)(nuint)AtkComponentList.MemberFunctionPointers.DispatchItemEvent))
+                return Json.ToolError("native list dispatch functions are unresolved or not executable");
+
             var listNodeId = list->OwnerNode is not null ? list->OwnerNode->NodeId : 0;
             list->SelectItem(index, false);
             list->DispatchItemEvent(index, AtkEventType.ListItemClick);
 
             return new JObject
             {
-                ["addon"] = unit->NameString,
-                ["addonId"] = (int)unit->Id,
+                ["addon"] = addonSnapshotName,
+                ["addonId"] = addonSnapshotId,
                 ["listNodeId"] = (int)listNodeId,
                 ["index"] = index,
                 ["clicked"] = true,
@@ -949,22 +946,10 @@ internal static class UiTools
                                   "or 'index' (for list components)");
 
         var nodeId = nodeIdArg.Value<uint>();
-        // Search the addon's UldManager node list first — it contains every top-level and
-        // nested node, whereas the RootNode child chain only exposes one linked child.
-        // Duplicate ids are common (per-row components reuse ids 2-7), so among all matches
-        // prefer a visible + clickable node; a bare Res/text match is the last resort.
         var scoped = args.Value<uint?>("componentId");
-        var bestScore = 0;
-        var node = scoped.HasValue || path != null ? AddonProbeTools.FindNode(unit, nodeId, scoped, path) : FindBestInUld(unit, nodeId, out bestScore);
-        if (!scoped.HasValue && path == null && (node is null || bestScore < 3))
-        {
-            var fromRoot = FindBestNode(unit->RootNode, nodeId, out var rootScore);
-            if (rootScore > bestScore)
-            {
-                node = fromRoot;
-                bestScore = rootScore;
-            }
-        }
+        var node = scoped.HasValue || path != null
+            ? AddonProbeTools.FindNode(unit, nodeId, scoped, path)
+            : FindBestInUld(unit, nodeId, out _);
 
         if (node is null)
             return Json.ToolError($"no node with id {nodeId} was found in this addon; list it " +
@@ -1037,37 +1022,51 @@ internal static class UiTools
         for (var i = 0; i < 0x40; i++)
             eventDataBuf[i] = 0;
 
+        var nodeTypeSnapshot = node->Type.ToString();
+
         if (eventName == "registered")
         {
-            // Genuine-mouse-click replication: fire every (type, param, listener) triple the
-            // node actually has registered — a real click routes through the node's event
-            // manager to ITS listeners (component buttons, lists, ...), which then fire the
-            // addon-level callback. Dispatching to the addon vtable only covers addons whose
-            // ReceiveEvent override switches on addon-level (type, param) pairs.
+            // Snapshot bounded registered handlers before dispatch: handlers may close/free the addon or event chain.
+            var handlers = new List<(nint Listener, AtkEventType Type, int Param, nint Fn)>();
+            var seenEvents = new HashSet<nuint>();
+            var ePtr = (nuint)node->AtkEventManager.Event;
+            while (ePtr != 0 && handlers.Count < 32 && seenEvents.Add(ePtr))
+            {
+                var ev = MemoryProbe.TryReadStruct<AtkEvent>(ePtr, out _);
+                if (!ev.HasValue) break;
+                ePtr = (nuint)ev.Value.NextEvent;
+                if (ev.Value.Listener is null) continue;
+                var lPtr = (nuint)ev.Value.Listener;
+                var lCopy = MemoryProbe.TryReadStruct<AtkEventListener>(lPtr, out _);
+                if (!lCopy.HasValue || lCopy.Value.VirtualTable is null) continue;
+                var lvtbl = MemoryProbe.TryReadStruct<AtkEventListener.AtkEventListenerVirtualTable>((ulong)(nuint)lCopy.Value.VirtualTable, out _);
+                if (!lvtbl.HasValue || lvtbl.Value.ReceiveEvent is null) continue;
+                if (!TryExecutable((ulong)(nuint)lvtbl.Value.ReceiveEvent)) continue;
+                handlers.Add(((nint)lPtr, ev.Value.State.EventType, (int)ev.Value.Param, (nint)lvtbl.Value.ReceiveEvent));
+            }
+
             var fired = 0;
             Span<byte> regSpan = stackalloc byte[0x40];
-            for (var e = node->AtkEventManager.Event; e is not null; e = e->NextEvent)
+            foreach (var h in handlers)
             {
-                if (e->Listener is null)
-                    continue;
                 regSpan.Clear();
                 fixed (byte* regBuf = regSpan)
                 {
                     *(AtkResNode**)&regBuf[0x0] = targetNode;
                     *(AtkEventTarget**)&regBuf[0x8] = (AtkEventTarget*)targetNode;
-                    *(AtkEventListener**)&regBuf[0x10] = e->Listener;
-                    var listenerVtbl = (AtkEventListener.AtkEventListenerVirtualTable*)e->Listener->VirtualTable;
-                    listenerVtbl->ReceiveEvent(e->Listener, e->State.EventType, (int)e->Param, (AtkEvent*)regBuf, (AtkEventData*)eventDataBuf);
+                    *(AtkEventListener**)&regBuf[0x10] = (AtkEventListener*)h.Listener;
+                    var fn = (delegate* unmanaged[Stdcall]<AtkEventListener*, AtkEventType, int, AtkEvent*, AtkEventData*, void>)h.Fn;
+                    fn((AtkEventListener*)h.Listener, h.Type, h.Param, (AtkEvent*)regBuf, (AtkEventData*)eventDataBuf);
                     fired++;
                 }
             }
 
             return new JObject
             {
-                ["addon"] = unit->NameString,
-                ["addonId"] = (int)unit->Id,
+                ["addon"] = addonSnapshotName,
+                ["addonId"] = addonSnapshotId,
                 ["nodeId"] = (int)nodeId,
-                ["nodeType"] = node->Type.ToString(),
+                ["nodeType"] = nodeTypeSnapshot,
                 ["event"] = "registered",
                 ["fired"] = fired,
                 ["screenX"] = (int)screenX,
@@ -1078,14 +1077,16 @@ internal static class UiTools
         }
 
         // Dispatch through the ADDON's vtable ReceiveEvent slot (offset 16, slot 2) —
-        // ClickLib's exact path. The addon's virtual override performs its own handler
-        // routing; dispatching to nested listeners bypasses it and drops the event.
+        // ClickLib's exact path. Snapshot metadata and probe vtable executability first.
+        var addonVtbl = MemoryProbe.TryReadStruct<AtkEventListener.AtkEventListenerVirtualTable>((ulong)(nuint)unit->VirtualTable, out _);
+        if (!addonVtbl.HasValue || addonVtbl.Value.ReceiveEvent is null || !TryExecutable((ulong)(nuint)addonVtbl.Value.ReceiveEvent))
+            return Json.ToolError("addon ReceiveEvent vtable pointer is null or not executable");
         var result = new JObject
         {
-            ["addon"] = unit->NameString,
-            ["addonId"] = (int)unit->Id,
+            ["addon"] = addonSnapshotName,
+            ["addonId"] = addonSnapshotId,
             ["nodeId"] = (int)nodeId,
-            ["nodeType"] = node->Type.ToString(),
+            ["nodeType"] = nodeTypeSnapshot,
             ["event"] = sendType.ToString(),
             ["eventParam"] = (int)eventParam,
             ["screenX"] = (int)screenX,
@@ -1093,8 +1094,7 @@ internal static class UiTools
             ["clicked"] = true,
             ["via"] = "addon vtable",
         };
-        var vtbl = (AtkEventListener.AtkEventListenerVirtualTable*)unit->VirtualTable;
-        vtbl->ReceiveEvent((AtkEventListener*)unit, sendType, (int)eventParam, (AtkEvent*)evtBuf, (AtkEventData*)eventDataBuf);
+        addonVtbl.Value.ReceiveEvent((AtkEventListener*)unit, sendType, (int)eventParam, (AtkEvent*)evtBuf, (AtkEventData*)eventDataBuf);
         return result;
     }
 
@@ -1119,50 +1119,61 @@ internal static class UiTools
         var maxValues = ClampInt(args["maxValues"], 1, 500, 200);
         var stringsOnly = args["stringsOnly"]?.Value<bool>() ?? false;
 
-        var values = unit->AtkValuesSpan;
+        var valueCount = unit->AtkValues is null ? 0 : Math.Min((int)unit->AtkValuesCount, 4096);
         var entries = new JArray();
         var strings = 0;
-        for (var i = 0; i < values.Length; i++)
+        for (var i = 0; i < valueCount; i++)
         {
-            try
+            var copied = MemoryProbe.TryReadStruct<AtkValue>((ulong)(nuint)(unit->AtkValues + i), out _);
+            if (!copied.HasValue) continue;
+            var value = copied.Value;
+            if (IsStringValue(value.Type)) strings++;
+
+            if (entries.Count >= maxValues) continue;
+            if (stringsOnly && !IsStringValue(value.Type)) continue;
+
+            var decoded = DecodeAddonValue(&value);
+            if (string.IsNullOrEmpty(decoded)) continue;
+
+            entries.Add(new JObject
             {
-                AtkValue* value;
-                fixed (AtkValue* p = &values[i]) value = p;
-                if (IsStringValue(value->Type)) strings++;
-
-                if (entries.Count >= maxValues) continue;
-                if (stringsOnly && !IsStringValue(value->Type)) continue;
-
-                var decoded = DecodeAddonValue(value);
-                if (string.IsNullOrEmpty(decoded)) continue;
-
-                entries.Add(new JObject
-                {
-                    ["index"] = i,
-                    ["type"] = value->Type.ToString(),
-                    ["value"] = decoded,
-                });
-            }
-            catch
-            {
-                // A value the decoder cannot reach is skipped rather than failing the read.
-            }
+                ["index"] = i,
+                ["type"] = value.Type.ToString(),
+                ["value"] = decoded,
+            });
         }
 
         return new JObject
         {
             ["addon"] = unit->NameString,
             ["addonId"] = (int)unit->Id,
-            ["valueCount"] = values.Length,
+            ["valueCount"] = valueCount,
             ["stringCount"] = strings,
             ["count"] = entries.Count,
             ["entries"] = entries,
         };
     }
 
+    private static bool TryExecutable(ulong address) =>
+        address != 0 && MemoryProbe.Query(address) is { Committed: true, Readable: true, Executable: true, Guarded: false };
+
     private static unsafe bool IsStringValue(AtkValueType type) =>
         type is AtkValueType.String or AtkValueType.ManagedString or AtkValueType.ConstString
             or AtkValueType.WideString;
+
+    private static string ReadGuardedWideString(ulong address)
+    {
+        if (address == 0) return string.Empty;
+        var bytes = MemoryProbe.TryReadBytes(address, 2048, out _);
+        if (bytes is null || bytes.Length < 2) return string.Empty;
+        var even = bytes.Length & ~1;
+        for (var i = 0; i + 1 < even; i += 2)
+        {
+            if (bytes[i] == 0 && bytes[i + 1] == 0)
+                return System.Text.Encoding.Unicode.GetString(bytes, 0, i);
+        }
+        return System.Text.Encoding.Unicode.GetString(bytes, 0, even);
+    }
 
     /// <summary>Decode one addon AtkValue to its display text (or invariant scalar text).</summary>
     private static unsafe string? DecodeAddonValue(AtkValue* value)
@@ -1172,9 +1183,10 @@ internal static class UiTools
             case AtkValueType.String:
             case AtkValueType.ManagedString:
             case AtkValueType.ConstString:
-                return EscapeText(value->String.ToString());
+                if (value->String.Value is null) return string.Empty;
+                return EscapeText(MemoryProbe.TryReadCString((ulong)(nuint)value->String.Value, 2048, out _) ?? string.Empty);
             case AtkValueType.WideString:
-                return EscapeText(Marshal.PtrToStringUni((IntPtr)value->WideString) ?? string.Empty);
+                return EscapeText(ReadGuardedWideString((ulong)(nuint)value->WideString));
             case AtkValueType.Bool:
                 return value->Byte != 0 ? "true" : "false";
             case AtkValueType.Int:
@@ -1186,7 +1198,7 @@ internal static class UiTools
             case AtkValueType.UInt64:
                 return value->UInt64.ToString(System.Globalization.CultureInfo.InvariantCulture);
             case AtkValueType.Float:
-                return value->Float.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return float.IsFinite(value->Float) ? value->Float.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
             default:
                 return null;
         }
@@ -1305,6 +1317,8 @@ internal static class UiTools
 
         if (iconMenu)
             ValidateIconMenuSelection(nativeList, popupListener, selected.Index);
+        else
+            ValidateSelectStringSelection(nativeList, selected.Index);
 
         if (dryRun)
         {
@@ -1325,8 +1339,24 @@ internal static class UiTools
             list->SelectItem(selected.Index, false);
         if (iconMenu)
             return CompleteIconMenuSelection(new((nint)unit, nativeList, popupListener, addonId, selected.Index, selected.Label));
+        if (!TryNative(list, out var postState) || postState.IsUpdatePending || postState.IsScrollRefreshPending)
+            throw new ToolException("SelectString list update remained pending after SelectItem");
         list->DispatchItemEvent(selected.Index, AtkEventType.ListItemClick);
         return PopupDispatched(name, addonId, selected.Index, selected.Label);
+    }
+
+    private static unsafe void ValidateSelectStringSelection(nint nativeList, int index)
+    {
+        var list = (AtkComponentList*)nativeList;
+        if (!TryNative(list, out var state) || state.IsUpdatePending || state.IsScrollRefreshPending)
+            throw new ToolException("SelectString list is not ready for selection");
+        if (!TryNative(state.VirtualTable, out var table) ||
+            !TryExecutable((ulong)(nuint)table.SelectItem) ||
+            !TryExecutable((ulong)(nuint)AtkComponentList.MemberFunctionPointers.DispatchItemEvent))
+            throw new ToolException("SelectString native list functions are unresolved or not executable");
+        if (TryExecutable((ulong)(nuint)table.GetItemDisabledState) &&
+            list->GetItemDisabledState(index))
+            throw new ToolException($"SelectString entry {index} is disabled");
     }
 
     private static unsafe object CompleteIconMenuSelection(IconMenuSelection selected)
@@ -1447,7 +1477,7 @@ internal static class UiTools
         if (args["addon"] != null && string.IsNullOrWhiteSpace(name))
             throw new ToolException("addon must be an exact loaded name from list_loaded_addons");
         ushort? id = null;
-        if (args["addonId"] is { } idArg)
+        if (args["addonId"] is { Type: not JTokenType.Null } idArg)
         {
             if (idArg.Type != JTokenType.Integer || !ushort.TryParse(idArg.ToString(), out var parsed) || parsed == 0)
                 throw new ToolException("addonId must be a loaded addon ID from 1 to 65535");
@@ -1486,10 +1516,9 @@ internal static class UiTools
         if (manager is null)
             return null;
 
-        if (addonIdArg is not null)
+        if (addonIdArg is { Type: not JTokenType.Null })
         {
-            var id = addonIdArg.Value<int>();
-            if (id < 0 || id > ushort.MaxValue)
+            if (addonIdArg.Type != JTokenType.Integer || !int.TryParse(addonIdArg.ToString(), out var id) || id < 0 || id > ushort.MaxValue)
                 return null;
             return manager->GetAddonById((ushort)id);
         }
@@ -1497,27 +1526,23 @@ internal static class UiTools
         if (string.IsNullOrWhiteSpace(addonName))
             return null;
 
-        // The client registers addons under their internal names ("CurrencyList",
-        // "_AddonExample", ...), which rarely equal the agent-allowlist keys, so resolve by
-        // scanning the loaded list for a case-insensitive name match. Direct GetAddonByName
-        // is tried first because it is the game's own lookup.
+        // Direct GetAddonByName is tried first because it is the game's own lookup.
         var byName = manager->GetAddonByName(addonName, 1);
         if (byName is not null)
             return byName;
 
         var list = manager->AllLoadedUnitsList;
         var entries = list.Entries;
-        for (var i = 0; i < entries.Length; i++)
+        var count = Math.Min((int)list.Count, entries.Length);
+        for (var i = 0; i < count; i++)
         {
             var p = entries[i];
             if (p.IsNull)
                 continue;
             var unit = p.Value;
-            if (unit is null)
+            if (unit is null || !MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)(nuint)unit, out _).HasValue)
                 continue;
-            var name = unit->NameString;
-            if (string.Equals(name, addonName, StringComparison.OrdinalIgnoreCase) ||
-                name.Contains(addonName, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(unit->NameString, addonName, StringComparison.OrdinalIgnoreCase))
                 return unit;
         }
 
@@ -1540,25 +1565,20 @@ internal static class UiTools
         try
         {
             var entries = list.Entries;
-            foreach (var p in entries)
+            var count = Math.Min((int)list.Count, entries.Length);
+            for (var i = 0; i < count; i++)
             {
+                var p = entries[i];
                 if (p.IsNull)
                     continue;
-                try
-                {
-                    var unit = p.Value;
-                    if (unit is null)
-                        continue;
-                    var name = unit->NameString;
-                    if (!string.IsNullOrEmpty(name) && !names.Contains(name))
-                        names.Add(name);
-                    if (names.Count >= 30)
-                        return;
-                }
-                catch (Exception)
-                {
-                    // unreadable entry — skip it, keep collecting
-                }
+                var unit = p.Value;
+                if (unit is null || !MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)(nuint)unit, out _).HasValue)
+                    continue;
+                var name = unit->NameString;
+                if (!string.IsNullOrEmpty(name) && !names.Contains(name))
+                    names.Add(name);
+                if (names.Count >= 30)
+                    return;
             }
         }
         catch (Exception)
@@ -1870,86 +1890,40 @@ internal static class UiTools
         return false;
     }
 
-    /// <summary>Finds the first node with the given id in the addon's node tree.</summary>
-    private static unsafe AtkResNode* FindNode(AtkResNode* node, uint nodeId)
-    {
-        while (node is not null)
-        {
-            if (node->NodeId == nodeId)
-                return node;
-
-            var inChild = FindNode(node->ChildNode, nodeId);
-            if (inChild is not null)
-                return inChild;
-
-            node = node->NextSiblingNode;
-        }
-
-        return null;
-    }
-
     /// <summary>
-    /// Scores every node with <paramref name="nodeId"/> across the addon's UldManager node
-    /// list (visible +2, clickable +1) and returns the best match.
+    /// Scores every node with <paramref name="nodeId"/> across the addon's bounded UldManager
+    /// node array (visible +2, clickable +1) using guarded reads without following raw
+    /// ChildNode/NextSiblingNode chains that may alias or cycle.
     /// </summary>
     private static unsafe AtkResNode* FindBestInUld(AtkUnitBase* unit, uint nodeId, out int bestScore)
     {
         AtkResNode* best = null;
         bestScore = -1;
-        var uldCount = Math.Min((int)unit->UldManager.NodeListCount, 512);
+        var unitCopy = MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)(nuint)unit, out _);
+        if (!unitCopy.HasValue || unitCopy.Value.UldManager.NodeList is null)
+            return null;
+        var uldCount = Math.Min((int)unitCopy.Value.UldManager.NodeListCount, 512);
+        var listPtr = (nuint)unitCopy.Value.UldManager.NodeList;
+        var visited = new HashSet<nuint>();
         for (var i = 0; i < uldCount; i++)
         {
-            var candidate = FindBestNode(unit->UldManager.NodeList[i], nodeId, out var score);
+            var ptrVal = MemoryProbe.TryReadStruct<ulong>(listPtr + (nuint)(i * IntPtr.Size), out _);
+            if (!ptrVal.HasValue || ptrVal.Value == 0) continue;
+            var nodePtr = (nuint)ptrVal.Value;
+            if (!visited.Add(nodePtr)) continue;
+            var nodeCopy = MemoryProbe.TryReadStruct<AtkResNode>(nodePtr, out _);
+            if (!nodeCopy.HasValue || nodeCopy.Value.NodeId != nodeId) continue;
+            var score = 0;
+            if ((nodeCopy.Value.NodeFlags & NodeFlags.Visible) != 0) score += 2;
+            if ((nodeCopy.Value.NodeFlags & NodeFlags.Enabled) != 0) score += 1;
             if (score > bestScore)
             {
                 bestScore = score;
-                best = candidate;
-            }
-
-            if (bestScore == 3)
-                break;
-        }
-
-        return best;
-    }
-
-    /// <summary>
-    /// Walks the tree rooted at <paramref name="root"/>, scoring every node with the given
-    /// id (visible +2, clickable +1) and keeping the best match. Duplicate ids are common
-    /// (per-row components reuse ids 2-7), so the highest-scoring match wins.
-    /// </summary>
-    private static unsafe AtkResNode* FindBestNode(AtkResNode* root, uint nodeId, out int bestScore)
-    {
-        AtkResNode* best = null;
-        var bestLocal = -1;
-
-        Visit(root);
-        bestScore = bestLocal;
-        return best;
-
-        // Local function (not lambda): lambdas capturing pointer locals are fine, but a
-        // recursive lambda needs an explicit delegate type; a local function needs none.
-        // bestScore is copied to bestLocal first: out params cannot be captured.
-        void Visit(AtkResNode* node)
-        {
-            while (node is not null)
-            {
-                if (node->NodeId == nodeId)
-                {
-                    var score = 0;
-                    if (NodeVisible(node)) score += 2;
-                    if (NodeClickable(node)) score += 1;
-                    if (score > bestLocal)
-                    {
-                        bestLocal = score;
-                        best = node;
-                    }
-                }
-
-                Visit(node->ChildNode);
-                node = node->NextSiblingNode;
+                best = (AtkResNode*)nodePtr;
+                if (bestScore == 3) break;
             }
         }
+        return best;
     }
 
     /// <summary>

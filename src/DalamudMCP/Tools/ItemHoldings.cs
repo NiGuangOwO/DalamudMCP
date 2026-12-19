@@ -158,14 +158,14 @@ internal sealed record HoldingQuery(uint? ItemId, string? Name, bool Contains, b
     public static HoldingQuery Parse(JObject args)
     {
         uint? id = null;
-        if (args.TryGetValue("itemId", out var token))
+        if (args.TryGetValue("itemId", out var token) && token.Type != JTokenType.Null)
         {
-            if (token.Type != JTokenType.Integer || !uint.TryParse(token.ToString(), out var value) || value == 0)
-                throw new ToolException("itemId must be a positive base item ID integer.");
+            if (token.Type != JTokenType.Integer || !uint.TryParse(token.ToString(), out var value) || value is 0 or >= 1_000_000)
+                throw new ToolException("itemId must be a base item ID integer in 1-999999.");
             id = value;
         }
         string? name = null;
-        if (args.TryGetValue("name", out token))
+        if (args.TryGetValue("name", out token) && token.Type != JTokenType.Null)
         {
             if (token.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)token) || token.Value<string>()!.Length > 128)
                 throw new ToolException("name must contain 1-128 characters.");
@@ -173,7 +173,7 @@ internal sealed record HoldingQuery(uint? ItemId, string? Name, bool Contains, b
         }
         if (id.HasValue == (name is not null)) throw new ToolException("Provide exactly one of itemId or name.");
         var scopes = new HashSet<string>(ItemHoldings.Scopes, StringComparer.Ordinal);
-        if (args.TryGetValue("scopes", out token))
+        if (args.TryGetValue("scopes", out token) && token.Type != JTokenType.Null)
         {
             if (token is not JArray array || array.Count is < 1 or > 6 ||
                 array.Any(v => v.Type != JTokenType.String || !scopes.Contains(v.Value<string>()!)))
@@ -182,19 +182,20 @@ internal sealed record HoldingQuery(uint? ItemId, string? Name, bool Contains, b
         }
         bool Boolean(string key, bool fallback)
         {
-            if (!args.TryGetValue(key, out var t)) return fallback;
+            if (!args.TryGetValue(key, out var t) || t.Type == JTokenType.Null) return fallback;
             if (t.Type != JTokenType.Boolean) throw new ToolException(key + " must be a JSON boolean.");
             return t.Value<bool>();
         }
         int Integer(string key, int fallback, int min, int max)
         {
-            if (!args.TryGetValue(key, out var t)) return fallback;
+            if (!args.TryGetValue(key, out var t) || t.Type == JTokenType.Null) return fallback;
             if (t.Type != JTokenType.Integer || !int.TryParse(t.ToString(), out var v) || v < min || v > max)
                 throw new ToolException($"{key} must be an integer in {min}-{max}.");
             return v;
         }
+        var hasIsHq = args.TryGetValue("isHq", out var isHqToken) && isHqToken.Type != JTokenType.Null;
         return new HoldingQuery(id, name, Boolean("contains", false),
-            args.ContainsKey("isHq") ? Boolean("isHq", false) : null, scopes,
+            hasIsHq ? Boolean("isHq", false) : null, scopes,
             Boolean("includeCached", true), Integer("offset", 0, 0, 10000), Integer("maxResults", 100, 1, 200));
     }
 }

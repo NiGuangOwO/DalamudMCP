@@ -17,6 +17,13 @@ internal static unsafe class ArmouryContextMenu
         return state.HasValue && state.Value.IsVisible;
     }
 
+    internal static bool IsReady()
+    {
+        var unit = UiTools.ResolveAddon("ContextMenu", null);
+        var state = MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)unit, out _);
+        return state.HasValue && state.Value.IsVisible && state.Value.IsReady;
+    }
+
     internal static bool Open(ArmouryItem item)
     {
         if (IsVisible()) throw new ToolException("an existing ContextMenu is open; inspect or close it before transferring");

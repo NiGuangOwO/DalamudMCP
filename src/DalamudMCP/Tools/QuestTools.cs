@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -18,6 +19,8 @@ namespace DalamudMCP.Tools;
 /// </summary>
 internal static unsafe class QuestTools
 {
+    private static readonly ConcurrentDictionary<ClientLanguage, (uint RowId, string Norm)[]> NameCache = new();
+
     private const int MaxResultsLimit = 20;
 
     public static void Register(ToolRegistry registry, GameServices svc)
@@ -168,9 +171,9 @@ internal static unsafe class QuestTools
             if (questId == 0 || !marker.ShouldRender) continue;
             if (!seen.Add(questId)) continue;
             if (manager->IsQuestAccepted(questId)) continue;
-            if (uiState->IsUnlockLinkUnlockedOrQuestCompleted(questId, 0, true)) continue;
-
             var row = sheet.GetRowOrDefault(questId);
+            var isRepeatable = row is { } q && (q.IsRepeatable || q.RepeatIntervalType > 0);
+            if (!isRepeatable && uiState->IsUnlockLinkUnlockedOrQuestCompleted(questId, 0, true)) continue;
             var name = row?.Name.ExtractText();
             if (string.IsNullOrWhiteSpace(name)) name = SafeLabel(marker);
 
@@ -261,7 +264,7 @@ internal static unsafe class QuestTools
 
         foreach (var language in LanguageOrder(svc))
         {
-            if (found.Count >= maxResults) break;
+            if (found.Count > 0) break;
 
             Lumina.Excel.ExcelSheet<Quest> sheet;
             try
@@ -274,16 +277,24 @@ internal static unsafe class QuestTools
                 continue;
             }
 
-            foreach (var row in sheet)
+            var index = NameCache.GetOrAdd(language, _ =>
+            {
+                var list = new List<(uint RowId, string Norm)>();
+                foreach (var r in sheet)
+                {
+                    var n = Normalize(r.Name.ExtractText());
+                    if (n.Length > 0) list.Add((r.RowId, n));
+                }
+                return list.ToArray();
+            });
+
+            foreach (var (rowId, norm) in index)
             {
                 if (found.Count >= maxResults) break;
-
-                var name = row.Name.ExtractText();
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                if (!Normalize(name).Contains(wanted, StringComparison.Ordinal)) continue;
-                if (!seen.Add(row.RowId)) continue;
-
-                found.Add(row);
+                if (!norm.Contains(wanted, StringComparison.Ordinal)) continue;
+                if (!seen.Add(rowId)) continue;
+                var row = sheet.GetRowOrDefault(rowId);
+                if (row.HasValue) found.Add(row.Value);
             }
         }
 

@@ -37,8 +37,11 @@ internal static class DevPluginBuildWaiter
 
     internal static Guid ExpectedBuild(string path, JObject args)
     {
-        var actual = DevBuildIdentity.Read(path);
-        if (args["expectedBuildMvid"] is { } token)
+        Guid actual;
+        try { actual = DevBuildIdentity.Read(path); }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException or InvalidOperationException)
+        { throw new ToolException($"plugin DLL metadata is not readable: {ex.Message}"); }
+        if (args["expectedBuildMvid"] is { Type: not JTokenType.Null } token)
         {
             if (token.Type != JTokenType.String || !Guid.TryParse(token.Value<string>(), out var expected) || expected == Guid.Empty)
                 throw new ToolException("expectedBuildMvid must be a nonempty MVID GUID");

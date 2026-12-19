@@ -145,7 +145,9 @@ internal static class MapQueryTools
             }
         }
         if (!match.HasValue) return null;
-        var found=match.Value;mapId=found.Map.RowId;
+        var found=match.Value;
+        if (found.Map.SizeFactor is 0 or > 10000) return null;
+        mapId=found.Map.RowId;
         var map=new MapParameters(mapId,found.Map.TerritoryType.RowId,found.Map.SizeFactor,found.Map.OffsetX,found.Map.OffsetY);
         return MapCoordinateMath.ToWorld(map,"texture",new JObject { ["x"]=found.Marker.X,["y"]=found.Marker.Y });
     }

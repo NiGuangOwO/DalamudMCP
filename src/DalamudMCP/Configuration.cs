@@ -85,7 +85,7 @@ public sealed class Configuration : IPluginConfiguration
     public void Sanitize()
     {
         if (Port is < 1024 or > 65535) Port = 18777;
-        if (FrameworkTimeoutSeconds is < 0.5 or > 120) FrameworkTimeoutSeconds = 10.0;
+        if (!double.IsFinite(FrameworkTimeoutSeconds) || FrameworkTimeoutSeconds is < 0.5 or > 120) FrameworkTimeoutSeconds = 10.0;
         if (MaxObjectResults is < 1 or > 5000) MaxObjectResults = 200;
         if (MaxMemoryReadBytes is < 16 or > 1024 * 1024) MaxMemoryReadBytes = 65536;
         AuthToken ??= string.Empty;

@@ -19,7 +19,10 @@ internal static class VisualInputTools
         ScreenshotViewport? Viewport,DateTime Captured);
     internal static void Register(ToolRegistry registry,GameServices svc,ScreenshotTools screenshots,CancellationToken lifetime)
     {
-        var sync=new object();var frames=new Dictionary<string,Frame>();long next=0;
+        var sync = new object();
+        var frames = new Dictionary<string, Frame>();
+        var frameOrder = new Queue<string>();
+        long next = 0;
         Frame Lookup(string id)
         {
             lock(sync)return frames.TryGetValue(id,out var frame)&&DateTime.UtcNow-frame.Captured<TimeSpan.FromSeconds(60)?frame:throw new ToolException("Screenshot reference expired or belongs to a previous MCP instance");
@@ -35,8 +38,10 @@ internal static class VisualInputTools
                     frame=new Frame(DecodeOwnPng(shot.Png,shot.Width,shot.Height),shot.Width,shot.Height,shot.SourceWidth,shot.SourceHeight,
                         0,0,shot.SourceWidth,shot.SourceHeight,shot.Viewport,shot.CapturedAtUtc.UtcDateTime);
                 }
-                if(args["region"] is JObject region)
+                if(args["region"] is { Type: not JTokenType.Null } regionTok)
                 {
+                    if (regionTok is not JObject region)
+                        throw new ToolException("region must be an object with integer x, y, width, height");
                     var x=RuntimeCatalog.Int(region,"x",0,frame.Width-1,0);var y=RuntimeCatalog.Int(region,"y",0,frame.Height-1,0);
                     var w=RuntimeCatalog.Int(region,"width",1,frame.Width-x,frame.Width-x);var h=RuntimeCatalog.Int(region,"height",1,frame.Height-y,frame.Height-y);
                     var rgba=new byte[checked(w*h*4)];for(var row=0;row<h;row++)frame.Rgba.AsSpan(((y+row)*frame.Width+x)*4,w*4).CopyTo(rgba.AsSpan(row*w*4));
@@ -46,8 +51,14 @@ internal static class VisualInputTools
                 lock(sync)
                 {
                     foreach(var expired in frames.Where(p=>DateTime.UtcNow-p.Value.Captured>TimeSpan.FromSeconds(60)).Select(p=>p.Key).ToArray())frames.Remove(expired);
-                    while(frames.Count>=4||frames.Values.Sum(f=>(long)f.Rgba.Length)+frame.Rgba.Length>64*1024*1024){if(frames.Count==0)throw new ToolException("Image exceeds screenshot cache budget");frames.Remove(frames.Keys.First());}
+                    while(frames.Count>=4||frames.Values.Sum(f=>(long)f.Rgba.Length)+frame.Rgba.Length>64*1024*1024)
+                    {
+                        if(frames.Count==0)throw new ToolException("Image exceeds screenshot cache budget");
+                        while(frameOrder.Count>0&&!frames.Remove(frameOrder.Dequeue())) { }
+                        if(frameOrder.Count==0&&frames.Count>0)frames.Remove(frames.Keys.First());
+                    }
                     frames.Add(reference,frame);
+                    frameOrder.Enqueue(reference);
                 }
                 return new McpPngResult(new{ screenshot=reference,width=frame.Width,height=frame.Height,sourceWidth=frame.SourceWidth,sourceHeight=frame.SourceHeight,capturedAtUtc=frame.Captured,cached=args["screenshot"] is not null,region=new{x=frame.X,y=frame.Y,width=frame.ExtentWidth,height=frame.ExtentHeight},backend=WindowCaptureProcess.Backend,independent=true,inputMappingAvailable=frame.Viewport is not null},ScreenshotPixels.EncodePng(frame.Rgba,frame.Width,frame.Height));
             });
@@ -67,7 +78,11 @@ internal static class VisualInputTools
             if(args.Value<string>("action")=="Command")
             {
                 var cmd=args.Value<string>("command")??throw new ToolException("command required");
-                return await svc.Framework.RunOnFrameworkThread(()=>registry.Find("slash_command")!.Handler!(new JObject{["command"]=cmd})).ConfigureAwait(false);
+                return await FrameworkWorkflow.Frame(svc.Framework, () =>
+                {
+                    if (!svc.Config.AllowMutatingTools) throw new ToolException("mutation access is closed");
+                    return registry.Find("slash_command")!.Handler!(new JObject{["command"]=cmd});
+                }, lifetime).ConfigureAwait(false);
             }
             if(args.Value<string>("action")!="Play")throw new ToolException("Unknown input action");
             if(args["actions"] is not JArray actions||actions.Count is <1 or >32||actions.Any(a=>a is not JObject))throw new ToolException("actions must contain 1..32 objects");

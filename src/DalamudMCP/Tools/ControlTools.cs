@@ -159,10 +159,12 @@ internal static unsafe class ControlTools
 
         uint actionId = 0;
         if (args.TryGetValue("actionId", out var idTok))
-            actionId = (uint)idTok.Value<long>();
+            actionId = RequirePositiveUInt(idTok, "actionId");
 
         if (actionId == 0 && args.TryGetValue("actionName", out var nameTok))
         {
+            if (nameTok.Type != JTokenType.String)
+                throw new ToolException("actionName must be a string");
             var name = nameTok.Value<string>()?.Trim() ?? string.Empty;
             if (name.Length == 0)
                 throw new ToolException("actionName must not be empty");
@@ -190,7 +192,7 @@ internal static unsafe class ControlTools
         // before anything is cast, instead of firing into the wrong job or zone.
         if (args.TryGetValue("requiredClassJobId", out var jobTok))
         {
-            var required = (uint)jobTok.Value<long>();
+            var required = RequirePositiveUInt(jobTok, "requiredClassJobId");
             var current = svc.PlayerState.ClassJob.RowId;
             if (current != required)
                 throw new ToolException($"current job is {current}, but this action requires job {required}");
@@ -198,7 +200,7 @@ internal static unsafe class ControlTools
 
         if (args.TryGetValue("requiredTerritoryId", out var territoryTok))
         {
-            var required = (uint)territoryTok.Value<long>();
+            var required = RequirePositiveUInt(territoryTok, "requiredTerritoryId");
             var current = svc.ClientState.TerritoryType;
             if (current != required)
                 throw new ToolException($"current territory is {current}, but this action requires territory {required}");
@@ -275,9 +277,9 @@ internal static unsafe class ControlTools
 
     private static JObject UseGeneralAction(GameServices svc, JObject args)
     {
-        var actionId = (uint)(args.Value<int?>("actionId") ?? 0);
-        if (actionId == 0)
+        if (!args.TryGetValue("actionId", out var idTok))
             throw new ToolException("actionId is required");
+        var actionId = RequirePositiveUInt(idTok, "actionId");
         var result = UseGeneralAction(svc, actionId);
         result["actionId"] = actionId;
         result["actionType"] = "GeneralAction";
@@ -301,22 +303,32 @@ internal static unsafe class ControlTools
         EnsureLoggedIn(svc);
 
         IGameObject? target = null;
-        if (args.TryGetValue("targetObjectId", out var idTok))
-            target = svc.ObjectTable.SearchById((ulong)idTok.Value<long>());
+        var hasId = args.TryGetValue("targetObjectId", out var idTok);
+        if (hasId)
+        {
+            var id = RequirePositiveULong(idTok!, "targetObjectId");
+            target = svc.ObjectTable.SearchById(id);
+            if (target is null)
+                throw new ToolException($"target object {id} not found");
+            if (!target.IsTargetable)
+                throw new ToolException($"target object {id} is not targetable");
+        }
 
         if (target is null && args.TryGetValue("targetName", out var nameTok))
         {
+            if (nameTok.Type != JTokenType.String)
+                throw new ToolException("targetName must be a string");
             var name = nameTok.Value<string>()?.Trim() ?? string.Empty;
             if (name.Length == 0)
                 throw new ToolException("targetName must not be empty");
 
             target = svc.ObjectTable.FirstOrDefault(o =>
-                o is not null && string.Equals(Conv.Str(o.Name), name, StringComparison.OrdinalIgnoreCase))
+                o is not null && o.IsTargetable && string.Equals(Conv.Str(o.Name), name, StringComparison.OrdinalIgnoreCase))
                 ?? svc.ObjectTable.FirstOrDefault(o =>
-                    o is not null && Conv.Str(o.Name).Contains(name, StringComparison.OrdinalIgnoreCase));
+                    o is not null && o.IsTargetable && Conv.Str(o.Name).Contains(name, StringComparison.OrdinalIgnoreCase));
         }
 
-        if (focus && target is null && !args.ContainsKey("targetObjectId") && !args.ContainsKey("targetName"))
+        if (focus && target is null && !hasId && !args.ContainsKey("targetName"))
         {
             svc.TargetManager.FocusTarget = null;
             return new JObject { ["success"] = true, ["cleared"] = true };
@@ -328,9 +340,12 @@ internal static unsafe class ControlTools
         if (focus) svc.TargetManager.FocusTarget = target;
         else svc.TargetManager.Target = target;
 
+        var observed = focus ? svc.TargetManager.FocusTarget : svc.TargetManager.Target;
+        var applied = observed is not null && observed.GameObjectId == target.GameObjectId;
+
         return new JObject
         {
-            ["success"] = true,
+            ["success"] = applied,
             ["name"] = Conv.NullIfEmpty(Conv.Str(target.Name)),
             ["gameObjectId"] = target.GameObjectId,
         };
@@ -415,12 +430,26 @@ internal static unsafe class ControlTools
     /// was cast on the player and still reported success. Reporting the id, name and source lets a
     /// caller check that the action went where it intended.
     /// </remarks>
+    private static uint RequirePositiveUInt(JToken token, string name)
+    {
+        if (token.Type != JTokenType.Integer || !uint.TryParse(token.ToString(), out var value) || value == 0)
+            throw new ToolException($"{name} must be a positive 32-bit integer");
+        return value;
+    }
+
+    private static ulong RequirePositiveULong(JToken token, string name)
+    {
+        if (token.Type != JTokenType.Integer || !ulong.TryParse(token.ToString(), out var value) || value == 0)
+            throw new ToolException($"{name} must be a positive integer");
+        return value;
+    }
+
     private static (ulong TargetId, string? TargetName, string TargetSource) ResolveActionTarget(
         GameServices svc, JObject args)
     {
         if (args.TryGetValue("targetObjectId", out var targetTok))
         {
-            var explicitId = (ulong)targetTok.Value<long>();
+            var explicitId = RequirePositiveULong(targetTok, "targetObjectId");
             var explicitTarget = svc.ObjectTable.SearchById(explicitId);
             return (
                 explicitId,

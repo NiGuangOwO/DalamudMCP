@@ -1,5 +1,5 @@
 using System.Reflection;
-var sdk=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"XIVLauncherCN","addon","Hooks","dev");
+var sdk=new[]{Environment.GetEnvironmentVariable("DALAMUD_HOME"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"XIVLauncherCN","addon","Hooks","dev"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"XIVLauncher","addon","Hooks","dev")}.First(d=>!string.IsNullOrEmpty(d)&&File.Exists(Path.Combine(d,"Dalamud.dll")))!;
 AppDomain.CurrentDomain.AssemblyResolve+=(_,e)=>{var p=Path.Combine(sdk,new AssemblyName(e.Name).Name+".dll");return File.Exists(p)?Assembly.LoadFrom(p):null;};
 var repo=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../"));
 var assembly=Assembly.LoadFrom(Path.Combine(repo,"src/DalamudMCP/bin/x64/Debug/DalamudMCP.dll"));

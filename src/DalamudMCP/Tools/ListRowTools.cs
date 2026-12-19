@@ -52,10 +52,20 @@ internal static unsafe class ListRowTools
         var path = AddonProbeTools.ReadComponentPath(args);
         if (path == null || path.Length == 0) throw new ToolException("componentPath must end in an owning List/TreeList node");
         var name = args.Value<string>("addon")!;
-        var unit = UiTools.ResolveAddon(name, null);
+        uint? expectedId = null;
+        if (args["expectedAddonId"] is { Type: not JTokenType.Null } idTok)
+        {
+            if (idTok.Type != JTokenType.Integer || !uint.TryParse(idTok.ToString(), out var expected))
+                throw new ToolException("expectedAddonId is invalid");
+            expectedId = expected;
+        }
+        var unit = UiTools.ResolveObservedAddon(new JObject
+        {
+            ["addon"] = name,
+            ["addonId"] = expectedId.HasValue ? new JValue(expectedId.Value) : null,
+        });
         var copy = MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)unit, out _);
-        if (!copy.HasValue || !copy.Value.IsReady || !copy.Value.IsVisible || unit->NameString != name) throw new ToolException("exact addon is hidden, unreadable or not ready");
-        if (args["expectedAddonId"] != null && (args["expectedAddonId"]!.Type != JTokenType.Integer || !uint.TryParse(args["expectedAddonId"]!.ToString(), out var expected) || expected != copy.Value.Id)) throw new ToolException("expectedAddonId no longer matches or is invalid");
+        if (!copy.HasValue) throw new ToolException("exact addon is unreadable");
         if (UiTools.ScopeVisibility(unit, path) != true) throw new ToolException("list component scope is hidden or unknown");
         var listNode = AddonProbeTools.FindNode(unit, path[^1], componentPath: path[..^1]);
         var row = AddonProbeTools.FindNode(unit, id, componentPath: path);

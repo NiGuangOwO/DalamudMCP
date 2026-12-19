@@ -10,7 +10,7 @@
     <Compile Include="../../src/DalamudMCP/Tools/DevBuildIdentity.cs" Link="DevBuildIdentity.cs" />
     <Compile Include="../../src/DalamudMCP/Mcp/ToolRegistry.cs" Link="ToolRegistry.cs" />
     <Compile Include="../../src/DalamudMCP/Mcp/Json.cs" Link="Json.cs" />
-    <Reference Include="Dalamud"><HintPath>$(AppData)/XIVLauncherCN/addon/Hooks/dev/Dalamud.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Newtonsoft.Json"><HintPath>$(AppData)/XIVLauncherCN/addon/Hooks/dev/Newtonsoft.Json.dll</HintPath></Reference>
+    <Reference Include="Dalamud"><HintPath>$(DalamudDir)/Dalamud.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(DalamudDir)/Newtonsoft.Json.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

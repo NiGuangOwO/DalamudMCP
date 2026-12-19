@@ -161,7 +161,12 @@ internal sealed class PacketSchemas
                         var item = name + (type == "array" ? $"[{i}]" : "");
                         var remaining = Math.Min(stride, Math.Max(0, extent - offset - i * stride));
                         if (child.Value<string>("structure") is { } next) Walk(next, at, remaining, item + ".", depth + 1);
-                        else Add(Read(packet, payloadOffset, at, item, child.Value<string>("type")!, stride, remaining, f, def));
+                        else
+                        {
+                            var row = Read(packet, payloadOffset, at, item, child.Value<string>("type")!, stride, remaining, f, def);
+                            if (def["discriminator"] != null) row["structureCondition"] = def["discriminator"]!.DeepClone();
+                            Add(row);
+                        }
                     }
                 }
                 else

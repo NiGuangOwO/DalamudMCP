@@ -45,13 +45,12 @@ internal sealed class NetworkStartupUpdates : IDisposable
     {
         try
         {
-            Task<object?> pending;
             lock (sync)
             {
                 if (disposed) return;
                 status[name] = new JObject { ["state"] = "running" };
-                pending = action();
             }
+            var pending = action();
             var result = await pending.ConfigureAwait(false);
             lock (sync)
             {

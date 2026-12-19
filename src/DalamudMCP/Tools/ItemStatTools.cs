@@ -24,10 +24,11 @@ internal static class ItemStatTools
     {
         uint encoded;bool hq;ushort[] materia=Array.Empty<ushort>();byte[] grades=Array.Empty<byte>();
         LiveStatItem? native=null;
-        var live=args["container"]!=null || args["slot"]!=null || args["expectedItemId"]!=null;
+        static bool Has(JObject o, string k) => o[k] is { Type: not JTokenType.Null };
+        var live=Has(args,"container") || Has(args,"slot") || Has(args,"expectedItemId");
         if (live)
         {
-            if (args["itemId"]!=null || args["isHq"]!=null) throw new ToolException("choose either an item template or a live physical slot");
+            if (Has(args,"itemId") || Has(args,"isHq")) throw new ToolException("choose either an item template or a live physical slot");
             if (!svc.ClientState.IsLoggedIn) return new JObject { ["available"]=false,["complete"]=false,["reason"]="not logged in" };
             if (args["container"]?.Type!=JTokenType.String || !ItemStatSlotRead.Containers.Contains(args.Value<string>("container"),StringComparer.Ordinal))
                 throw new ToolException("container must be a supported carried, equipped or armoury container");
@@ -53,8 +54,9 @@ internal static class ItemStatTools
         if (!item.HasValue || item.Value.EquipSlotCategory.RowId==0)
             return new JObject { ["available"]=false,["complete"]=false,["reason"]="equipment item row not found" };
         if (hq && !item.Value.CanBeHq) throw new ToolException("this item does not have an HQ variant");
+        var isRelic = native is not null && (native.Flags & InventoryItem.ItemFlags.Relic) != 0;
         var result=ItemStatData.Calculate(item.Value,hq,materia,grades,live,
-            id=>svc.Sheet<BaseParam>().GetRowOrDefault(id),id=>svc.Sheet<ItemLevel>().GetRowOrDefault(id),id=>svc.Sheet<Materia>().GetRowOrDefault(id));
+            id=>svc.Sheet<BaseParam>().GetRowOrDefault(id),id=>svc.Sheet<ItemLevel>().GetRowOrDefault(id),id=>svc.Sheet<Materia>().GetRowOrDefault(id),isRelic);
         if (native!=null)
         {
             result["container"]=args["container"]!.DeepClone();result["slot"]=args["slot"]!.DeepClone();result["condition"]=native.Condition;

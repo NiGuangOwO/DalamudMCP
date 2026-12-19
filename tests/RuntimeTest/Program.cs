@@ -7,7 +7,11 @@ using Newtonsoft.Json.Linq;
 
 if (args.Contains("--sdk"))
 {
-    var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"XIVLauncherCN/addon/Hooks/dev");
+    var dir = new[] {
+        Environment.GetEnvironmentVariable("DALAMUD_HOME"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncherCN", "addon", "Hooks", "dev"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncher", "addon", "Hooks", "dev"),
+    }.First(d => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "Dalamud.dll")))!;
     AppDomain.CurrentDomain.AssemblyResolve += (_, e) => File.Exists(Path.Combine(dir,new AssemblyName(e.Name).Name+".dll")) ? Assembly.LoadFrom(Path.Combine(dir,new AssemblyName(e.Name).Name+".dll")) : null;
     var sdk = Assembly.LoadFrom(Path.Combine(dir,"FFXIVClientStructs.dll"));
     foreach(var name in new[]{"FFXIVClientStructs.FFXIV.Client.Game.Control.TargetSystem","FFXIVClientStructs.FFXIV.Client.Game.JobGaugeManager"})

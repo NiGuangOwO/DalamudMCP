@@ -38,9 +38,9 @@ internal static class ChatLogTools
         var chatType = Blank(args.Value<string?>("chatType"));
         var sender = Blank(args.Value<string?>("sender"));
         var contains = Blank(args.Value<string?>("contains"));
-        long? afterId = args.TryGetValue("afterId", out var afterTok) ? afterTok.Value<long>() : null;
-        long? since = args.TryGetValue("since", out var sinceTok) ? sinceTok.Value<long>() : null;
-        long? before = args.TryGetValue("before", out var beforeTok) ? beforeTok.Value<long>() : null;
+        long? afterId = OptionalLong(args, "afterId");
+        long? since = OptionalLong(args, "since");
+        long? before = OptionalLong(args, "before");
 
         var lines = hub.Buffer.Query(chatType, sender, contains, count, since, before, afterId);
 
@@ -68,6 +68,13 @@ internal static class ChatLogTools
         ["sourceKind"] = e.SourceKind,
         ["targetKind"] = e.TargetKind,
     };
+
+    private static long? OptionalLong(JObject args, string name)
+    {
+        if (!args.TryGetValue(name, out var tok) || tok.Type == JTokenType.Null) return null;
+        if (tok.Type != JTokenType.Integer) throw new ToolException($"{name} must be an integer");
+        return tok.Value<long>();
+    }
 
     /// <summary>Treats an empty or whitespace filter as "no filter" rather than "match nothing".</summary>
     private static string? Blank(string? value) =>

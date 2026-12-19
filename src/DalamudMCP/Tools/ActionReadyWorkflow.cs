@@ -73,7 +73,11 @@ internal static class ActionReadyWorkflow
                             throw new ToolException("the exact live target is missing or its base ID does not match");
                         targetBase ??= entity.BaseId;
                     }
-                    if (waitMs == 0) return ControlTools.ExecuteAction(svc, args);
+                    if (waitMs == 0)
+                    {
+                        if (!dryRun) Volatile.Write(ref attempted, 1);
+                        return ControlTools.ExecuteAction(svc, args);
+                    }
 
                     if (!svc.ClientState.IsLoggedIn || !svc.PlayerState.IsLoaded || svc.PlayerState.ContentId == 0 ||
                         svc.ClientState.IsPvP || svc.Condition[ConditionFlag.BetweenAreas] || svc.Condition[ConditionFlag.BetweenAreas51] ||
@@ -88,22 +92,30 @@ internal static class ActionReadyWorkflow
                     // on the same framework tick.
                     if (sampleCount == 0) pinned["actionId"] = ControlTools.ResolveActionId(svc, args);
                     request["actionId"] = pinned["actionId"]!.DeepClone();
-                    latest = ControlTools.ExecuteAction(svc, request);
+                    var check = ControlTools.ExecuteAction(svc, request);
                     sampleCount++;
-                    var status = latest.Value<uint>("status");
+                    var status = check.Value<uint>("status");
                     if (status != 0)
                     {
-                        if (CanBecomeReady(status)) { lastBlockedStatus = status; return null; }
-                        latest["waitStatus"] = "unusable";
-                        latest["inputAttempted"] = false;
-                        return latest;
+                        if (CanBecomeReady(status))
+                        {
+                            lastBlockedStatus = status;
+                            Volatile.Write(ref latest, check);
+                            return null;
+                        }
+                        check["waitStatus"] = "unusable";
+                        check["inputAttempted"] = false;
+                        Volatile.Write(ref latest, check);
+                        return check;
                     }
                     if (dryRun)
                     {
-                        latest["waitStatus"] = "ready";
-                        latest["inputAttempted"] = false;
-                        return latest;
+                        check["waitStatus"] = "ready";
+                        check["inputAttempted"] = false;
+                        Volatile.Write(ref latest, check);
+                        return check;
                     }
+                    Volatile.Write(ref latest, check);
                     token.ThrowIfCancellationRequested();
                     Volatile.Write(ref attempted, 1);
                     var response = ControlTools.ExecuteAction(svc, pinned);
@@ -132,7 +144,7 @@ internal static class ActionReadyWorkflow
                 ["inputAttempted"] = Volatile.Read(ref attempted) != 0,
                 ["waitElapsedMs"] = timer.ElapsedMilliseconds,
                 ["readinessChecks"] = Volatile.Read(ref sampleCount),
-                ["lastCheck"] = latest,
+                ["lastCheck"] = Volatile.Read(ref latest)?.DeepClone(),
             };
         }
     }

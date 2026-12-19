@@ -22,6 +22,7 @@ public sealed class ConfigWindow : Window
 
     private readonly Plugin plugin;
     private readonly ITextureProvider textureProvider;
+    private bool needsRestart;
 
     public ConfigWindow(Plugin plugin, ITextureProvider textureProvider)
         : base(Localization.T("ui.title"))
@@ -41,7 +42,6 @@ public sealed class ConfigWindow : Window
     public override void Draw()
     {
         var config = plugin.Config;
-        var needsRestart = false;
 
         DrawHeader();
 
@@ -56,7 +56,7 @@ public sealed class ConfigWindow : Window
         if (ImGui.Checkbox(Localization.T("ui.enabled"), ref enabled))
         {
             config.Enabled = enabled;
-            Persist();
+            plugin.SaveConfig();
         }
 
         ImGui.SameLine();
@@ -64,7 +64,7 @@ public sealed class ConfigWindow : Window
         if (ImGui.Checkbox(Localization.T("ui.autoStart"), ref autoStart))
         {
             config.AutoStart = autoStart;
-            Persist();
+            plugin.SaveConfig();
         }
 
         var port = config.Port;
@@ -72,7 +72,7 @@ public sealed class ConfigWindow : Window
         if (ImGui.Checkbox(Localization.T("ui.networkUpdatesOnLoad"), ref checkNetworkUpdates))
         {
             config.CheckNetworkUpdatesOnLoad = checkNetworkUpdates;
-            Persist();
+            plugin.SaveConfig();
         }
         ImGui.TextDisabled(Localization.T("ui.networkUpdatesOnLoadHint"));
 
@@ -81,9 +81,9 @@ public sealed class ConfigWindow : Window
         {
             // Clamped here rather than on save so the field cannot show a bogus value.
             config.Port = Math.Clamp(port, 1024, 65535);
-            Persist();
             needsRestart = true;
         }
+        Persist();
 
         ImGui.TextDisabled(Localization.T("ui.boundLocal"));
 
@@ -94,9 +94,9 @@ public sealed class ConfigWindow : Window
         if (ImGui.SliderFloat(Localization.T("ui.timeout"), ref timeout, 0.5f, 60.0f, "%.1f"))
         {
             config.FrameworkTimeoutSeconds = timeout;
-            Persist();
             needsRestart = true;
         }
+        Persist();
 
         ImGui.TextDisabled(Localization.T("ui.timeoutHint"));
 
@@ -111,7 +111,7 @@ public sealed class ConfigWindow : Window
         if (ImGui.Checkbox(Localization.T("ui.allowMutating"), ref mutating))
         {
             config.AllowMutatingTools = mutating;
-            Persist();
+            plugin.SaveConfig();
         }
 
         ImGui.SameLine();
@@ -133,8 +133,8 @@ public sealed class ConfigWindow : Window
         if (ImGui.InputText(Localization.T("ui.authToken"), ref token, 256))
         {
             config.AuthToken = token.Trim();
-            Persist();
         }
+        Persist();
 
         if (string.IsNullOrEmpty(config.AuthToken))
         {
@@ -154,7 +154,7 @@ public sealed class ConfigWindow : Window
         if (ImGui.Checkbox(Localization.T("ui.backgroundCombat"), ref backgroundRecording))
         {
             config.BackgroundCombatRecording = backgroundRecording;
-            Persist();
+            plugin.SaveConfig();
         }
         ImGui.TextWrapped(Localization.T("ui.backgroundCombatHint"));
         ImGui.Spacing();
@@ -166,22 +166,22 @@ public sealed class ConfigWindow : Window
         if (ImGui.InputInt(Localization.T("ui.maxObjects"), ref maxObjects))
         {
             config.MaxObjectResults = Math.Clamp(maxObjects, 1, 5000);
-            Persist();
         }
+        Persist();
 
         var maxBytes = config.MaxMemoryReadBytes;
         ImGui.SetNextItemWidth(140);
         if (ImGui.InputInt(Localization.T("ui.maxMemory"), ref maxBytes, 1024, 16384))
         {
             config.MaxMemoryReadBytes = Math.Clamp(maxBytes, 16, 1024 * 1024);
-            Persist();
         }
+        Persist();
 
         var logRequests = config.LogRequests;
         if (ImGui.Checkbox(Localization.T("ui.logRequests"), ref logRequests))
         {
             config.LogRequests = logRequests;
-            Persist();
+            plugin.SaveConfig();
         }
 
         // ---------------------------------------------------------- language
@@ -199,7 +199,7 @@ public sealed class ConfigWindow : Window
         {
             config.Language = Localization.Choices[currentIndex].Code;
             Localization.Initialize(config.Language, null);
-            Persist();
+            plugin.SaveConfig();
         }
 
         ImGui.Spacing();
@@ -221,7 +221,9 @@ public sealed class ConfigWindow : Window
                 plugin.SaveConfig();
                 plugin.StartServer();
                 needsRestart = false;
-                plugin.Notify(Localization.T("cmd.restartedOn", plugin.Endpoint));
+                plugin.Notify(IsRunning()
+                    ? Localization.T("cmd.restartedOn", plugin.Endpoint)
+                    : Localization.T("cmd.restartFailed"));
             }
 
             ImGui.SameLine();

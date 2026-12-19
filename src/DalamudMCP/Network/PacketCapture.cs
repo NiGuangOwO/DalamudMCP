@@ -82,11 +82,9 @@ internal sealed class PacketCapture
 
     internal void Stop(string reason)
     {
-        // All callers may race. Preserve the first terminal reason.
-        lock (sync)
-        {
-            if (Interlocked.Exchange(ref active, 0) != 0) stopReason = reason;
-        }
+        // Lock-free terminal transition so native network hook threads never block on MCP readers.
+        if (Interlocked.Exchange(ref active, 0) != 0)
+            Interlocked.CompareExchange(ref stopReason, reason, null);
     }
 
     internal JObject Status(Action? onInactive = null)

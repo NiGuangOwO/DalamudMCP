@@ -10,7 +10,11 @@ void Check(bool ok, string label)
     checks++;
     Console.WriteLine("PASS " + label);
 }
-var sdk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncherCN/addon/Hooks/dev");
+var sdk = new[] {
+    Environment.GetEnvironmentVariable("DALAMUD_HOME"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncherCN", "addon", "Hooks", "dev"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncher", "addon", "Hooks", "dev"),
+}.First(d => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "Dalamud.dll")))!;
 AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
 {
     var path = Path.Combine(sdk, new AssemblyName(e.Name).Name + ".dll");

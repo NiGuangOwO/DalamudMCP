@@ -17,8 +17,17 @@ internal sealed class NativeDetour
     internal required Delegate Detour;
     private object? Dispatch(object[] args)
     {
-        try{Observe(args);}catch{ }
-        try{return Original!.DynamicInvoke(args);}catch(TargetInvocationException ex){System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException??ex).Throw();throw;}
+        try { Observe(args); } catch { /* observer must never disrupt native call */ }
+        try
+        {
+            var original = System.Threading.Volatile.Read(ref Original);
+            return original?.DynamicInvoke(args);
+        }
+        catch
+        {
+            // Never propagate a managed exception across the native reverse-P/Invoke boundary.
+            return null;
+        }
     }
     internal static NativeDetour Build(MethodInfo method,Action<object[]> observe)
     {

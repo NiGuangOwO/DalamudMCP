@@ -114,7 +114,13 @@ internal static partial class ImGuiInputTools
                 hook.Callback = (void*)Marshal.GetFunctionPointerForDelegate(PostCallback);
                 hook.HookId = 0;
                 postHookId = ImGuiP.AddContextHook(context, ref hook);
-                if (postHookId == 0) throw new InvalidOperationException("ImGui did not register its completion callback");
+                if (postHookId == 0)
+                {
+                    ImGuiP.RemoveContextHook(context, hookId);
+                    hookId = 0;
+                    hookContext = default;
+                    throw new InvalidOperationException("ImGui did not register its completion callback");
+                }
             }
             catch (Exception ex) { hookError = ex.Message; }
         }
@@ -143,7 +149,12 @@ internal static partial class ImGuiInputTools
                 }
                 finally { ImGui.SetCurrentContext(previous); }
             }
-            else CompletePending("plugin_unloading");
+            else
+            {
+                foreach (var cancel in Cancellations) cancel.TrySetResult(Json.ToolError("ImGui input cancelled: plugin_unloading"));
+                Cancellations.Clear();
+                CompletePending("plugin_unloading");
+            }
             hookId = 0;
             postHookId = 0;
             hookContext = default;
@@ -164,7 +175,11 @@ internal static partial class ImGuiInputTools
     {
         var completions = AfterInput.ToArray();
         AfterInput.Clear();
-        foreach (var completion in completions) completion();
+        foreach (var completion in completions)
+        {
+            try { completion(); }
+            catch (Exception ex) { hookError = "completion: " + ex.Message; }
+        }
     }
 
     private static unsafe void OnFrame(ImGuiContext* context, ImGuiContextHook* hook)
@@ -200,7 +215,7 @@ internal static partial class ImGuiInputTools
             (Interruption(baseline, physical) is not null || services?.Config.AllowMutatingTools != true ||
              !io.AppAcceptingEvents || HasUserEvents(ctx)))
             ReleaseHeld(physical);
-        foreach (var key in HeldKeys.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+        foreach (var key in HeldKeys.Where(pair => pair.Value <= now && (Pending.Count == 0 || Pending.Peek().Keys.Contains(pair.Key) == false)).Select(pair => pair.Key).ToArray())
             ReleaseKey(key, physical);
         if (HeldKeys.Count == 0) heldBaseline = null;
         else MaintainHeldKeys(ctx, physical);
@@ -524,7 +539,8 @@ internal static partial class ImGuiInputTools
                 throw new ToolException(flag + " must be a JSON boolean");
         if (args.Value<bool?>("moveCursor") == true)
             throw new ToolException("System cursor movement is unsupported; omit moveCursor or set false.");
-        if ((args["x"] is null) != (args["y"] is null)) throw new ToolException("x and y must be supplied together");
+        if ((args["x"] is null or { Type: JTokenType.Null }) != (args["y"] is null or { Type: JTokenType.Null }))
+            throw new ToolException("x and y must be supplied together");
         if (args["expectedWindow"] is { Type: not JTokenType.String and not JTokenType.Null })
             throw new ToolException("expectedWindow must be a string");
         if (args["expectedId"] is { } id && (id.Type != JTokenType.Integer || id.Value<long>() is < 0 or > uint.MaxValue))
@@ -583,7 +599,10 @@ internal static partial class ImGuiInputTools
         var available = GetCursorPos(out var cursor);
         var position = cursor;
         if ((ImGui.GetIO().ConfigFlags & ImGuiConfigFlags.ViewportsEnable) == 0)
-            available &= ScreenToClient(Process.GetCurrentProcess().MainWindowHandle, ref position);
+        {
+            var hwnd = services?.PluginInterface?.UiBuilder.WindowHandlePtr ?? IntPtr.Zero;
+            available &= hwnd != IntPtr.Zero && ScreenToClient(hwnd, ref position);
+        }
         var keys = new HashSet<int>();
         for (var vk = 1; vk < 255; vk++) if ((GetAsyncKeyState(vk) & 0x8000) != 0) keys.Add(vk);
         return new PhysicalInput(available, cursor.X, cursor.Y, GetForegroundWindow(), keys.Count != 0,

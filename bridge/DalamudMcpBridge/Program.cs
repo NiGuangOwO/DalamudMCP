@@ -285,16 +285,20 @@ namespace DalamudMcpBridge
             }
 
             if (parsed is null) return;
-            if (parsed is JsonObject init && init["method"]?.GetValue<string>() == "initialize")
+            var isInitialize = parsed is JsonObject init && TryString(init, "method") == "initialize";
+            if (isInitialize)
+            {
                 clientInitialized = false;
+                sessionId = null;
+            }
 
             var expectsReply = ExpectsReply(parsed);
-            Log($"-> {(parsed is JsonArray array ? $"batch[{array.Count}]" : (parsed["method"]?.GetValue<string>() ?? "response"))}");
+            Log($"-> {(parsed is JsonArray array ? $"batch[{array.Count}]" : (parsed is JsonObject req ? TryString(req, "method") ?? "response" : "value"))}");
 
             HttpResponseMessage response;
             try
             {
-                response = await SendAsync(line, allowRehandshake: true).ConfigureAwait(false);
+                response = await SendAsync(line, allowRehandshake: !isInitialize, includeSession: !isInitialize).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -308,7 +312,7 @@ namespace DalamudMcpBridge
             {
                 if (response.StatusCode == HttpStatusCode.Accepted)
                 {
-                    if (parsed is JsonObject notification && notification["method"]?.GetValue<string>() == "notifications/initialized")
+                    if (parsed is JsonObject notification && TryString(notification, "method") == "notifications/initialized")
                     {
                         clientInitialized = true;
                         if (toolNotifications) notificationPump ??= Task.Run(PumpNotificationsAsync);
@@ -361,9 +365,10 @@ namespace DalamudMcpBridge
         /// reloaded under a long-lived host - a fresh session is minted once and the
         /// message is retried, so a reload does not require restarting the client.
         /// </summary>
-        private async Task<HttpResponseMessage> SendAsync(string body, bool allowRehandshake)
+        private async Task<HttpResponseMessage> SendAsync(string body, bool allowRehandshake, bool includeSession = true)
         {
-            var attempt = await PostAsync(body).ConfigureAwait(false);
+            var attemptedSession = includeSession ? sessionId : null;
+            var attempt = await PostAsync(body, includeSession: includeSession).ConfigureAwait(false);
             if (!allowRehandshake || !await IsStaleSessionAsync(attempt).ConfigureAwait(false))
             {
                 return attempt;
@@ -377,13 +382,17 @@ namespace DalamudMcpBridge
                 await sessionLock.WaitAsync().ConfigureAwait(false);
                 try
                 {
-                    sessionId = null;
-                    if (!await HandshakeAsync().ConfigureAwait(false))
+                    // Skip redundant handshake if another caller or notification pump already rotated the session.
+                    if (sessionId is null || sessionId == attemptedSession)
                     {
-                        Log("re-handshake failed; forwarding the original rejection");
-                        return attempt;
+                        sessionId = null;
+                        if (!await HandshakeAsync().ConfigureAwait(false))
+                        {
+                            Log("re-handshake failed; forwarding the original rejection");
+                            return attempt;
+                        }
+                        if (clientInitialized && toolNotifications) await WriteLineAsync(ToolsChanged).ConfigureAwait(false);
                     }
-                    if (clientInitialized && toolNotifications) await WriteLineAsync(ToolsChanged).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -520,15 +529,27 @@ namespace DalamudMcpBridge
             }
         }
 
+        private static string? TryString(JsonObject obj, string key) =>
+            obj[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
         private void CaptureCapabilities(string payload)
         {
-            var parsed = JsonNode.Parse(payload);
+            JsonNode? parsed;
+            try { parsed = JsonNode.Parse(payload); }
+            catch (JsonException) { return; }
+
             var messages = parsed is JsonArray batch ? batch.AsEnumerable() : new[] { parsed };
             foreach (var message in messages)
             {
-                if (message?["result"] is not JsonObject result || result["protocolVersion"] is not JsonValue version) continue;
-                protocolVersion = version.GetValue<string>();
-                toolNotifications = result["capabilities"]?["tools"]?["listChanged"]?.GetValue<bool>() == true;
+                if (message is not JsonObject obj || obj["result"] is not JsonObject result) continue;
+                if (TryString(result, "protocolVersion") is { Length: > 0 } ver) protocolVersion = ver;
+                if (result["capabilities"] is JsonObject caps &&
+                    caps["tools"] is JsonObject tools &&
+                    tools["listChanged"] is JsonValue lc &&
+                    lc.TryGetValue<bool>(out var enabled))
+                {
+                    toolNotifications = enabled;
+                }
             }
         }
 
@@ -580,8 +601,11 @@ namespace DalamudMcpBridge
                                 if (data.Length == 0) continue;
                                 var message = data.ToString();
                                 data.Clear();
-                                if (JsonNode.Parse(message) is JsonObject notification && notification["id"] is null &&
-                                    notification["method"]?.GetValue<string>() == "notifications/tools/list_changed")
+                                JsonNode? parsedNotification;
+                                try { parsedNotification = JsonNode.Parse(message); }
+                                catch (JsonException) { continue; }
+                                if (parsedNotification is JsonObject notification && notification["id"] is null &&
+                                    TryString(notification, "method") == "notifications/tools/list_changed")
                                     await WriteLineAsync(message).ConfigureAwait(false);
                             }
                             else if (line.StartsWith("data:", StringComparison.Ordinal))
@@ -612,11 +636,11 @@ namespace DalamudMcpBridge
         /// </summary>
         private static bool ExpectsReply(JsonNode parsed)
         {
-            static bool HasId(JsonNode node) => node["id"] is not null;
+            static bool HasId(JsonNode? node) => node is JsonObject obj && obj["id"] is not null;
 
             return parsed switch
             {
-                JsonArray batch => batch.Any(item => item is not null && HasId(item)),
+                JsonArray batch => batch.Any(HasId),
                 _ => HasId(parsed),
             };
         }
@@ -633,15 +657,15 @@ namespace DalamudMcpBridge
                 var errors = new JsonArray();
                 foreach (var item in batch)
                 {
-                    if (item?["id"] is null) continue;
-                    errors.Add(ErrorObject(item["id"], message));
+                    if (item is not JsonObject obj || obj["id"] is null) continue;
+                    errors.Add(ErrorObject(obj["id"], message));
                 }
 
                 if (errors.Count > 0) await WriteLineAsync(errors.ToJsonString()).ConfigureAwait(false);
                 return;
             }
 
-            if (request["id"] is not { } id) return;
+            if (request is not JsonObject req || req["id"] is not { } id) return;
             await WriteLineAsync(ErrorObject(id, message).ToJsonString()).ConfigureAwait(false);
         }
 
@@ -680,12 +704,23 @@ namespace DalamudMcpBridge
         private static IEnumerable<string> SseDataLines(string stream)
         {
             using var reader = new StringReader(stream);
+            var data = new StringBuilder();
             while (reader.ReadLine() is { } line)
             {
+                if (line.Length == 0)
+                {
+                    if (data.Length > 0)
+                    {
+                        yield return data.ToString();
+                        data.Clear();
+                    }
+                    continue;
+                }
                 if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-                var data = line[5..].Trim();
-                if (data.Length > 0) yield return data;
+                if (data.Length > 0) data.Append('\n');
+                data.Append(line[5..].TrimStart(' '));
             }
+            if (data.Length > 0) yield return data.ToString();
         }
 
         private async Task WriteLineAsync(string message)

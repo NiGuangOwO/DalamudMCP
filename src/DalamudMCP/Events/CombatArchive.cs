@@ -39,9 +39,13 @@ internal sealed class CombatArchive : IDisposable
         worker = Task.Run(Work);
     }
 
-    public object Status() => new { directory, pendingWrites = Volatile.Read(ref pendingWrites),
-        savedFiles = Volatile.Read(ref savedFiles), failedWrites = Volatile.Read(ref failedWrites), droppedWrites = Volatile.Read(ref droppedWrites), lastError,
-        retainedFiles = files.Length, retainedBytes = files.Sum(f => f.bytes), maxBytes = MaxBytes, maxFiles = MaxFiles, maxDays = MaxDays };
+    public object Status()
+    {
+        var snapshot = files;
+        return new { directory, pendingWrites = Volatile.Read(ref pendingWrites),
+            savedFiles = Volatile.Read(ref savedFiles), failedWrites = Volatile.Read(ref failedWrites), droppedWrites = Volatile.Read(ref droppedWrites), lastError,
+            retainedFiles = snapshot.Length, retainedBytes = snapshot.Sum(f => f.bytes), maxBytes = MaxBytes, maxFiles = MaxFiles, maxDays = MaxDays };
+    }
     public ArchiveFile[] List() => files.ToArray();
     internal ArchiveFile? Find(string id) => Array.Find(files, f => f.encounterId == id);
 
@@ -97,7 +101,13 @@ internal sealed class CombatArchive : IDisposable
     {
         if (!Directory.Exists(directory)) { files = Array.Empty<ArchiveFile>(); return; }
         foreach (var temp in new DirectoryInfo(directory).GetFiles("combat-*.json.gz.tmp"))
-            if (FileName.IsMatch(temp.Name[..^4])) temp.Delete();
+        {
+            if (FileName.IsMatch(temp.Name[..^4]))
+            {
+                try { temp.Delete(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { lastError = ex.Message; }
+            }
+        }
         var candidates = new DirectoryInfo(directory).GetFiles("combat-*.json.gz")
             .Where(f => FileName.IsMatch(f.Name)).OrderByDescending(f => f.LastWriteTimeUtc).ToArray();
         long bytes = 0;
@@ -105,7 +115,11 @@ internal sealed class CombatArchive : IDisposable
         foreach (var file in candidates)
         {
             if (file.LastWriteTimeUtc < utcNow.AddDays(-maxDays) || retained.Count >= maxFiles || bytes + file.Length > maxBytes)
-            { file.Delete(); continue; }
+            {
+                try { file.Delete(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { lastError = ex.Message; }
+                continue;
+            }
             bytes += file.Length;
             var match = FileName.Match(file.Name);
             retained.Add(new ArchiveFile(match.Groups[2].Value, long.Parse(match.Groups[1].Value), file.Length, file.FullName));
@@ -130,7 +144,7 @@ internal sealed class CombatArchive : IDisposable
         if (file == null) throw new InvalidOperationException("No retained memory encounter or compressed archive with this id.");
         return await Task.Run(() =>
         {
-            using var source = File.OpenRead(file.path);
+            using var source = new FileStream(file.path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             using var gzip = new GZipStream(source, CompressionMode.Decompress);
             using var buffer = new MemoryStream();
             var chunk = new byte[8192];

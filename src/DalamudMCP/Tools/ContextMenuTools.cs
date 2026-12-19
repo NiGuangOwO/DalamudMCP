@@ -85,11 +85,11 @@ internal static unsafe class ContextMenuTools
         var path = AddonProbeTools.ReadComponentPath(args);
         var name = args.Value<string>("addon")!;
         if (!Supports(name)) throw new ToolException("context menus are limited to allowlisted ordinary carried-bag grids");
-        var unit = UiTools.ResolveAddon(name, null);
-        if (!MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)unit, out _).HasValue ||
-            !unit->IsVisible || !unit->IsReady || unit->NameString != name)
-            throw new ToolException("exact addon is unavailable, hidden or not ready");
-        if (expected.HasValue && unit->Id != expected.Value) throw new ToolException("expectedAddonId no longer matches");
+        var unit = UiTools.ResolveObservedAddon(new JObject
+        {
+            ["addon"] = name,
+            ["addonId"] = expected.HasValue ? new JValue(expected.Value) : null,
+        });
         if (UiTools.ScopeVisibility(unit, path) != true) throw new ToolException("component scope is hidden or unknown");
         var menu = UiTools.ResolveAddon("ContextMenu", null);
         if (!dryRun && menu != null && menu->IsVisible) throw new ToolException("a ContextMenu is already open; inspect or close it first");

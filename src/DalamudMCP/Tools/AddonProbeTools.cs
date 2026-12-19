@@ -122,11 +122,18 @@ internal sealed class AddonProbeTools : IDisposable
         {
             var node = FindNode(unit, id, componentId, componentPath);
             if (node == null) { nodes.Add(new JObject { ["nodeId"] = id, ["available"] = false }); continue; }
-            var timeline = node->Timeline;
+            var timeline = MemoryProbe.TryReadStruct<AtkTimeline>((ulong)node->Timeline, out _);
             var parent = MemoryProbe.TryReadStruct<AtkResNode>((ulong)node->ParentNode, out _);
             var events = new JArray();
-            for (var e = node->AtkEventManager.Event; e != null && events.Count < 32; e = e->NextEvent)
-                events.Add(new JObject { ["type"] = e->State.EventType.ToString(), ["param"] = e->Param, ["listener"] = $"0x{(nuint)e->Listener:X}" });
+            var visitedEvents = new HashSet<nuint>();
+            var eventPtr = (nuint)node->AtkEventManager.Event;
+            while (eventPtr != 0 && events.Count < 32 && visitedEvents.Add(eventPtr))
+            {
+                var ev = MemoryProbe.TryReadStruct<AtkEvent>(eventPtr, out _);
+                if (!ev.HasValue) break;
+                events.Add(new JObject { ["type"] = ev.Value.State.EventType.ToString(), ["param"] = ev.Value.Param, ["listener"] = $"0x{(nuint)ev.Value.Listener:X}" });
+                eventPtr = (nuint)ev.Value.NextEvent;
+            }
             var entry = new JObject
             {
                 ["nodeId"] = id, ["available"] = true, ["address"] = $"0x{(nuint)node:X}",
@@ -146,29 +153,34 @@ internal sealed class AddonProbeTools : IDisposable
                 ["selfVisible"] = (node->NodeFlags & NodeFlags.Visible) != 0,
                 ["enabled"] = (node->NodeFlags & NodeFlags.Enabled) != 0,
                 ["events"] = events,
-                ["timeline"] = timeline == null ? null : new JObject
+                ["timeline"] = !timeline.HasValue ? null : new JObject
                 {
-                    ["frameTime"] = timeline->FrameTime, ["parentFrameTime"] = timeline->ParentFrameTime,
-                    ["activeLabelId"] = timeline->ActiveLabelId, ["labelEndFrame"] = timeline->LabelEndFrameIdx,
-                    ["flags"] = (byte)timeline->Flags,
+                    ["frameTime"] = timeline.Value.FrameTime, ["parentFrameTime"] = timeline.Value.ParentFrameTime,
+                    ["activeLabelId"] = timeline.Value.ActiveLabelId, ["labelEndFrame"] = timeline.Value.LabelEndFrameIdx,
+                    ["flags"] = (byte)timeline.Value.Flags,
                 },
             };
             if (node->Type == NodeType.Image) entry["image"] = NativeUiImage.Read((nint)node);
             nodes.Add(entry);
         }
         var values = new JArray();
-        for (var i = 0; i < Math.Min((int)unit->AtkValuesCount, 32); i++)
+        if (unit->AtkValues is not null)
         {
-            var value = &unit->AtkValues[i];
-            JToken? scalar = value->Type switch
+            var valueCount = Math.Min((int)unit->AtkValuesCount, 32);
+            for (var i = 0; i < valueCount; i++)
             {
-                AtkValueType.Int => new JValue(value->Int),
-                AtkValueType.UInt => new JValue(value->UInt),
-                AtkValueType.Float => new JValue(value->Float),
-                AtkValueType.Bool => new JValue(value->Byte != 0),
-                _ => null,
-            };
-            if (scalar != null) values.Add(new JObject { ["index"] = i, ["type"] = value->Type.ToString(), ["value"] = scalar });
+                var value = MemoryProbe.TryReadStruct<AtkValue>((ulong)(nuint)(unit->AtkValues + i), out _);
+                if (!value.HasValue) break;
+                JToken? scalar = value.Value.Type switch
+                {
+                    AtkValueType.Int => new JValue(value.Value.Int),
+                    AtkValueType.UInt => new JValue(value.Value.UInt),
+                    AtkValueType.Float => float.IsFinite(value.Value.Float) ? new JValue(value.Value.Float) : null,
+                    AtkValueType.Bool => new JValue(value.Value.Byte != 0),
+                    _ => null,
+                };
+                if (scalar != null) values.Add(new JObject { ["index"] = i, ["type"] = value.Value.Type.ToString(), ["value"] = scalar });
+            }
         }
         return new JObject
         {
@@ -319,7 +331,7 @@ internal sealed class AddonProbeTools : IDisposable
         }
         finally
         {
-            svc.Framework.Update -= Tick;
+            try { svc.Framework.Update -= Tick; } catch { }
             Volatile.Write(ref sampling, 0);
         }
     }
@@ -329,5 +341,9 @@ internal sealed class AddonProbeTools : IDisposable
         node["transform"]?.Value<float>("m12") ?? 0, node["transform"]?.Value<float>("m21") ?? 0,
         node.Value<bool>("available") && node.Value<bool?>("visible") == true);
 
-    public void Dispose() => lifetime.Cancel();
+    public void Dispose()
+    {
+        try { lifetime.Cancel(); } catch { }
+        try { lifetime.Dispose(); } catch { }
+    }
 }

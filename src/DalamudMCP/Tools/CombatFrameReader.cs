@@ -143,7 +143,7 @@ internal static class CombatFrameReader
         {
             ["entityId"] = actor.EntityId, ["objectId"] = CombatFrameProjection.ObjectId(actor.GameObjectId), ["targetable"] = actor.IsTargetable,
         };
-        if (actor is not IBattleChara battle) return result;
+        if (actor is not IBattleChara battle || !actor.IsValid()) return result;
         result["hp"] = battle.CurrentHp;
         result["maxHp"] = battle.MaxHp;
         result["dead"] = battle.IsDead;

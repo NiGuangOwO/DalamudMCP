@@ -175,7 +175,7 @@ public sealed class Plugin : IDalamudPlugin
         MoveWorkflow.Register(registry, services, inputLifetime.Token);
         LocalCooperation.Register(registry, () => Config.AuthToken, inputLifetime.Token);
         NpcInteractionTools.Register(registry, services, inputLifetime.Token);
-        ChatTools.Register(registry, services);
+        ChatTools.Register(registry, services, inputLifetime.Token);
         QuestTools.Register(registry, services);
         PluginManagementTools.Register(registry, services);
         pluginInstaller = new PluginInstallerTools(registry, services);
@@ -415,26 +415,34 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         inputLifetime.Cancel();
-        inputLifetime.Dispose();
-        screenshots.Dispose();
-        runtimeTools.Dispose();
-        pluginInstaller.Dispose();
-        dalamudLogHub.Dispose();
-        itemHoldings.Dispose();
-        combatRecorder.Dispose();
-        combatFrames.Dispose();
-        networkPackets.Dispose();
-        addonProbe.Dispose();
-        commandManager.RemoveHandler(CommandName);
-
-        ImGuiInputTools.Unregister();
-        pluginInterface.UiBuilder.Draw -= windowSystem.Draw;
-        pluginInterface.UiBuilder.OpenConfigUi -= OpenConfig;
-
-        windowSystem.RemoveAllWindows();
         StopServer();
-        eventHub.Dispose();
-        chatLogHub.Dispose();
-        ipcHub.Dispose();
+
+        void SafeDispose(Action action, string label)
+        {
+            try { action(); }
+            catch (Exception ex) { LogError($"error while disposing {label}: {ex.GetType().Name}: {ex.Message}"); }
+        }
+
+        SafeDispose(() => AtkEventProbe.Disable(), "AtkEventProbe");
+        SafeDispose(() => CallbackProbe.Disable(), "CallbackProbe");
+        SafeDispose(() => ImGuiInputTools.Unregister(), "ImGuiInputTools");
+        SafeDispose(() => screenshots.Dispose(), "screenshots");
+        SafeDispose(() => runtimeTools.Dispose(), "runtimeTools");
+        SafeDispose(() => pluginInstaller.Dispose(), "pluginInstaller");
+        SafeDispose(() => dalamudLogHub.Dispose(), "dalamudLogHub");
+        SafeDispose(() => itemHoldings.Dispose(), "itemHoldings");
+        SafeDispose(() => combatRecorder.Dispose(), "combatRecorder");
+        SafeDispose(() => combatFrames.Dispose(), "combatFrames");
+        SafeDispose(() => networkPackets.Dispose(), "networkPackets");
+        SafeDispose(() => addonProbe.Dispose(), "addonProbe");
+        SafeDispose(() => commandManager.RemoveHandler(CommandName), "commandHandler");
+        SafeDispose(() => pluginInterface.UiBuilder.Draw -= windowSystem.Draw, "UiBuilder.Draw");
+        SafeDispose(() => pluginInterface.UiBuilder.OpenConfigUi -= OpenConfig, "UiBuilder.OpenConfigUi");
+        SafeDispose(() => windowSystem.RemoveAllWindows(), "windowSystem");
+        SafeDispose(() => eventHub.Dispose(), "eventHub");
+        SafeDispose(() => chatLogHub.Dispose(), "chatLogHub");
+        SafeDispose(() => ipcHub.Dispose(), "ipcHub");
+        SafeDispose(() => LocalMcpPeer.ResetSharedHttp(), "LocalMcpPeer");
+        SafeDispose(() => inputLifetime.Dispose(), "inputLifetime");
     }
 }

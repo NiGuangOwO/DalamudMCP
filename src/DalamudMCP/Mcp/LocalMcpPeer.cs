@@ -16,15 +16,58 @@ namespace DalamudMCP.Mcp;
 internal sealed class LocalMcpPeer(LocalClientAddress address) : IAsyncDisposable
 {
     private const string Protocol = "2025-06-18";
-    private static readonly HttpClient Http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
+    private static readonly object HttpLock = new();
+    private static HttpClient? sharedHttp;
+
+    private static HttpClient Http
     {
-        MaxResponseContentBufferSize = 2 * 1024 * 1024,
-    };
+        get
+        {
+            lock (HttpLock)
+            {
+                return sharedHttp ??= new HttpClient(new SocketsHttpHandler
+                {
+                    UseProxy = false,
+                    AllowAutoRedirect = false,
+                    PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                })
+                {
+                    MaxResponseContentBufferSize = 2 * 1024 * 1024,
+                };
+            }
+        }
+    }
+
+    internal static void ResetSharedHttp()
+    {
+        HttpClient? previous;
+        lock (HttpLock)
+        {
+            previous = sharedHttp;
+            sharedHttp = null;
+        }
+        try { previous?.Dispose(); } catch { }
+    }
 
     private readonly Uri endpoint = new(address.Origin, "mcp");
     private string? token;
     private string? session;
     private int nextId;
+
+    private static bool MatchesCurrentExecutable(int processId)
+    {
+        try
+        {
+            using var current = System.Diagnostics.Process.GetCurrentProcess();
+            using var peer = System.Diagnostics.Process.GetProcessById(processId);
+            var currentPath = current.MainModule?.FileName;
+            var peerPath = peer.MainModule?.FileName;
+            return !string.IsNullOrEmpty(currentPath) &&
+                   !string.IsNullOrEmpty(peerPath) &&
+                   string.Equals(currentPath, peerPath, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
 
     public async Task Connect(string localToken, CancellationToken ct)
     {
@@ -34,7 +77,12 @@ internal sealed class LocalMcpPeer(LocalClientAddress address) : IAsyncDisposabl
         var identity = address.InstanceId.ToString("N");
         if (info.Value<string>("server") != McpServer.ServerName || info.Value<string>("localInstanceId") != identity)
             throw new ToolException("the advertised port no longer belongs to this DalamudMCP listener");
-        if (info.Value<bool?>("authRequired") == true && !string.IsNullOrEmpty(localToken)) token = localToken;
+        if (info.Value<bool?>("authRequired") == true && !string.IsNullOrEmpty(localToken))
+        {
+            if (!MatchesCurrentExecutable(address.ProcessId))
+                throw new ToolException("refusing to send bearer token to a process with a different executable path");
+            token = localToken;
+        }
 
         var connected = await Rpc("initialize", new JObject
         {

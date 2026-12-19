@@ -145,14 +145,24 @@ internal static class AddonModelTools
         var result = await Frame(svc, () => Invoke(svc, guard, args), stopping, 2000).ConfigureAwait(false);
         if (!result.Value<bool>("inputDispatched")) return result;
         var start = Environment.TickCount64;
+        var nextExpected = result.Value<string>("expectedNextAddon")!;
+        var sourceName = result.Value<string>("addon")!;
+        var snapshotId = args.Value<string>("snapshotId")!;
         while (!stopping.IsCancellationRequested && svc.Config.AllowMutatingTools && Environment.TickCount64-start < 2000)
         {
             var remaining = (int)(2000-(Environment.TickCount64-start));
             if (remaining <= 0) break;
-            bool observed;
-            try { observed = await Frame(svc, () => ObserveNext(guard, args, result), stopping, remaining).ConfigureAwait(false); }
+            ushort? observedId;
+            try { observedId = await Frame(svc, () => ObserveNext(guard, sourceName, nextExpected, snapshotId), stopping, remaining).ConfigureAwait(false); }
             catch (ToolException) { break; }
-            if (observed) return result;
+            if (observedId.HasValue)
+            {
+                result["outcomeVerified"] = true;
+                result["observedAddonId"] = observedId.Value;
+                result["outcomeScope"] = "expected native menu or confirmation appeared; no repair or inventory transaction is verified";
+                result["note"] = "read the resulting native UI before choosing another action";
+                return result;
+            }
             try { await Task.Delay(50, stopping).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
@@ -175,22 +185,16 @@ internal static class AddonModelTools
         { throw new ToolException("native UI frame wait stopped; inspect current state before retrying"); }
     }
 
-    private static unsafe bool ObserveNext(AddonActionGuard guard, JObject args, JObject result)
+    private static unsafe ushort? ObserveNext(AddonActionGuard guard, string sourceName, string nextName, string snapshotId)
     {
-        var nextName = result.Value<string>("expectedNextAddon")!;
         var next = UiTools.ResolveAddon(nextName, null);
-        if (!AddonModelRead.TryHeader((nint)next, nextName, out var nextHeader)) return false;
-        var sourceName = result.Value<string>("addon")!;
+        if (!AddonModelRead.TryHeader((nint)next, nextName, out var nextHeader)) return null;
         if (sourceName == "RetainerList")
         {
             var source = UiTools.ResolveAddon(sourceName, null);
-            if (AddonModelRead.TryHeader((nint)source, sourceName, out _)) return false;
+            if (AddonModelRead.TryHeader((nint)source, sourceName, out _)) return null;
         }
-        result["outcomeVerified"] = true;
-        result["observedAddonId"] = nextHeader.Id;
-        result["outcomeScope"] = "expected native menu or confirmation appeared; no repair or inventory transaction is verified";
-        result["note"] = "read the resulting native UI before choosing another action";
-        guard.Complete(sourceName, args.Value<string>("snapshotId")!);
-        return true;
+        guard.Complete(sourceName, snapshotId);
+        return nextHeader.Id;
     }
 }

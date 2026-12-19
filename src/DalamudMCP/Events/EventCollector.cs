@@ -248,10 +248,6 @@ public sealed class EventCollector : IDisposable
                 });
                 lastTargetHp = ch.CurrentHp;
             }
-            else if (ch.CurrentHp != lastTargetHp)
-            {
-                lastTargetHp = ch.CurrentHp;
-            }
         }
     }
 
@@ -264,10 +260,15 @@ public sealed class EventCollector : IDisposable
         if (inCombat != lastInCombat)
         {
             var type = inCombat ? EventTypes.CombatStart : EventTypes.CombatEnd;
-            if (cfg.HasCombatEvent("startEnd") && ThrottleOk(type, now))
+            if (!cfg.HasCombatEvent("startEnd"))
+            {
+                lastInCombat = inCombat;
+            }
+            else if (ThrottleOk(type, now))
+            {
                 Add(type, now, new { inCombat });
-
-            lastInCombat = inCombat;
+                lastInCombat = inCombat;
+            }
         }
 
         var mounted = svc.Condition[ConditionFlag.Mounted];
@@ -304,10 +305,6 @@ public sealed class EventCollector : IDisposable
                 Add(EventTypes.DutyUpdate, now, new { isDutyStarted = dutyStarted });
                 lastDutyStarted = dutyStarted;
             }
-            else
-            {
-                lastDutyStarted = dutyStarted;
-            }
         }
         else
         {
@@ -336,10 +333,6 @@ public sealed class EventCollector : IDisposable
                 });
                 lastEnemyIds = ids;
             }
-            else
-            {
-                lastEnemyIds = ids;
-            }
         }
 
         if (cfg.NearbyPlayerRange > 0)
@@ -356,10 +349,6 @@ public sealed class EventCollector : IDisposable
                     removed = lastPlayerIds.Except(ids).ToArray(),
                     players,
                 });
-                lastPlayerIds = ids;
-            }
-            else
-            {
                 lastPlayerIds = ids;
             }
         }
@@ -385,9 +374,8 @@ public sealed class EventCollector : IDisposable
                     removed = lastFates.Keys.Except(current.Keys).ToArray(),
                     fates = current.Select(kv => new { fateId = kv.Key, progress = kv.Value }).ToArray(),
                 });
+                lastFates = current;
             }
-
-            lastFates = current;
         }
     }
 

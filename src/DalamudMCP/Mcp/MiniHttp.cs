@@ -76,10 +76,6 @@ public sealed class HttpContext
             head.Append("HTTP/1.1 ").Append(status).Append(' ').Append(reason).Append("\r\n");
             head.Append("Content-Type: ").Append(contentType).Append("\r\n");
             head.Append("Content-Length: ").Append(payload.Length).Append("\r\n");
-            head.Append("Access-Control-Allow-Origin: *\r\n");
-            head.Append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Accept, Last-Event-ID\r\n");
-            head.Append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n");
-            head.Append("Access-Control-Expose-Headers: Mcp-Session-Id, Mcp-Protocol-Version\r\n");
             if (extraHeaders is not null)
                 foreach (var h in extraHeaders) head.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
             head.Append("Connection: ").Append(KeepAlive && !CloseAfterResponse ? "keep-alive" : "close").Append("\r\n");
@@ -140,7 +136,10 @@ public sealed class HttpContext
         }
     }
 
-    public async Task BeginEventStreamAsync(int status = 200, CancellationToken ct = default)
+    public async Task BeginEventStreamAsync(
+        int status = 200,
+        IEnumerable<KeyValuePair<string, string>>? extraHeaders = null,
+        CancellationToken ct = default)
     {
         await writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -149,9 +148,9 @@ public sealed class HttpContext
             head.Append("HTTP/1.1 ").Append(status).Append(" OK\r\n");
             head.Append("Content-Type: text/event-stream; charset=utf-8\r\n");
             head.Append("Cache-Control: no-cache, no-store\r\n");
-            head.Append("Access-Control-Allow-Origin: *\r\n");
-            head.Append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Accept\r\n");
             head.Append("X-Accel-Buffering: no\r\n");
+            if (extraHeaders is not null)
+                foreach (var h in extraHeaders) head.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
             head.Append("Connection: ").Append(CloseAfterResponse || !KeepAlive ? "close" : "keep-alive").Append("\r\n");
             head.Append("Transfer-Encoding: chunked\r\n");
             head.Append("\r\n");
@@ -199,10 +198,17 @@ public sealed class MiniHttpServer : IDisposable
 {
     private const int MaxHeaderBytes = 64 * 1024;
     private const int MaxBodyBytes = 8 * 1024 * 1024;
+    private const int MaxConnections = 64;
+    private static readonly TimeSpan HeaderReadTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan BodyReadTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(60);
 
     private readonly Func<HttpContext, Task<bool>> handler;
     private readonly Action<string> log;
-    private readonly CancellationTokenSource cts = new();
+    private readonly SemaphoreSlim connectionSlots = new(MaxConnections, MaxConnections);
+    private readonly object clientsLock = new();
+    private readonly HashSet<TcpClient> activeClients = new();
+    private CancellationTokenSource runCts = new();
     private TcpListener? listener;
     private Task? acceptLoop;
 
@@ -220,6 +226,10 @@ public sealed class MiniHttpServer : IDisposable
     {
         if (listener is not null) return;
 
+        var oldCts = runCts;
+        runCts = new CancellationTokenSource();
+        try { oldCts.Dispose(); } catch { }
+
         var l = new TcpListener(IPAddress.Loopback, port);
         l.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
         try { l.Start(64); }
@@ -231,7 +241,8 @@ public sealed class MiniHttpServer : IDisposable
         listener = l;
         Port = ((IPEndPoint)l.LocalEndpoint).Port;
         var owner = l;
-        acceptLoop = Task.Run(() => AcceptLoopAsync(owner, cts.Token));
+        var token = runCts.Token;
+        acceptLoop = Task.Run(() => AcceptLoopAsync(owner, token));
         log($"listening on http://127.0.0.1:{Port}/");
     }
 
@@ -239,11 +250,23 @@ public sealed class MiniHttpServer : IDisposable
     {
         var l = listener;
         listener = null;
-
+        try { runCts.Cancel(); } catch { /* shutdown race */ }
         // TcpListener.Stop() closes the listening socket; the blocked accept in
         // AcceptLoopAsync then faults out (ObjectDisposedException / SocketException)
         // and the loop observes that its listener is no longer the current one.
         try { l?.Stop(); } catch { /* shutdown race */ }
+
+        TcpClient[] snapshot;
+        lock (clientsLock)
+        {
+            snapshot = new TcpClient[activeClients.Count];
+            activeClients.CopyTo(snapshot);
+            activeClients.Clear();
+        }
+        foreach (var client in snapshot)
+        {
+            try { client.Dispose(); } catch { /* already gone */ }
+        }
     }
 
     private async Task AcceptLoopAsync(TcpListener owner, CancellationToken ct)
@@ -270,7 +293,70 @@ public sealed class MiniHttpServer : IDisposable
                 continue;
             }
 
+            if (!connectionSlots.Wait(0))
+            {
+                try { client.Dispose(); } catch { }
+                continue;
+            }
+            lock (clientsLock) activeClients.Add(client);
             _ = Task.Run(() => ServeClientAsync(client, ct), CancellationToken.None);
+        }
+    }
+
+    private sealed class ConnectionReader
+    {
+        private readonly NetworkStream stream;
+        private readonly byte[] scratch = new byte[8192];
+        private byte[] buf = Array.Empty<byte>();
+        private int start;
+        private int end;
+
+        public ConnectionReader(NetworkStream stream) => this.stream = stream;
+
+        public int Available => end - start;
+
+        public ReadOnlySpan<byte> Span => buf.AsSpan(start, end - start);
+
+        public void Consume(int count)
+        {
+            start += count;
+            if (start >= end)
+            {
+                start = 0;
+                end = 0;
+            }
+        }
+
+        public async Task<int> FillAsync(CancellationToken ct)
+        {
+            if (start > 0 && end > start)
+            {
+                var remaining = end - start;
+                Buffer.BlockCopy(buf, start, buf, 0, remaining);
+                start = 0;
+                end = remaining;
+            }
+            else if (start >= end)
+            {
+                start = 0;
+                end = 0;
+            }
+
+            var read = await stream.ReadAsync(scratch, ct).ConfigureAwait(false);
+            if (read <= 0) return 0;
+
+            var needed = end + read;
+            if (buf.Length < needed)
+            {
+                var nextSize = Math.Max(needed, Math.Max(8192, buf.Length * 2));
+                var next = new byte[nextSize];
+                if (end > 0) Buffer.BlockCopy(buf, 0, next, 0, end);
+                buf = next;
+            }
+
+            Buffer.BlockCopy(scratch, 0, buf, end, read);
+            end += read;
+            return read;
         }
     }
 
@@ -282,11 +368,14 @@ public sealed class MiniHttpServer : IDisposable
             remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
             client.NoDelay = true;
             using var stream = client.GetStream();
+            var reader = new ConnectionReader(stream);
+            var firstRequest = true;
 
             while (!ct.IsCancellationRequested)
             {
-                var ctx = await ReadRequestAsync(stream, remote, ct).ConfigureAwait(false);
+                var ctx = await ReadRequestAsync(reader, stream, remote, firstRequest, ct).ConfigureAwait(false);
                 if (ctx is null) break; // clean EOF or unparseable request
+                firstRequest = false;
 
                 bool keepAlive;
                 try
@@ -315,9 +404,10 @@ public sealed class MiniHttpServer : IDisposable
                     keepAlive = false;
                 }
 
-                if (!keepAlive || !ctx.KeepAlive) break;
+                if (!keepAlive || !ctx.KeepAlive || ctx.CloseAfterResponse) break;
             }
         }
+        catch (OperationCanceledException) { /* idle/read timeout or shutdown */ }
         catch (IOException) { /* client disconnected mid-request */ }
         catch (SocketException) { /* client disconnected */ }
         catch (ObjectDisposedException) { /* server shutting down */ }
@@ -327,38 +417,59 @@ public sealed class MiniHttpServer : IDisposable
         }
         finally
         {
+            lock (clientsLock) activeClients.Remove(client);
             try { client.Dispose(); } catch { /* already gone */ }
+            connectionSlots.Release();
         }
     }
 
     private static string JsonString(string s) =>
         "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
 
-    private static async Task<HttpContext?> ReadRequestAsync(NetworkStream stream, string remote, CancellationToken ct)
+    private static async Task<HttpContext?> ReadRequestAsync(
+        ConnectionReader reader, NetworkStream stream, string remote, bool firstRequest, CancellationToken ct)
     {
         // ---- request line + headers (terminated by CRLFCRLF) ----
-        var buffer = new byte[8192];
-        var head = new MemoryStream();
-        int headerEnd = -1;
+        using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        headerCts.CancelAfter(firstRequest ? HeaderReadTimeout : IdleReadTimeout);
 
+        int headerEnd = FindHeaderEnd(reader.Span);
         while (headerEnd < 0)
         {
-            var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (reader.Available > MaxHeaderBytes)
+            {
+                await WriteBadRequestAsync(stream, "header too large", ct).ConfigureAwait(false);
+                return null;
+            }
+            var read = await reader.FillAsync(headerCts.Token).ConfigureAwait(false);
             if (read <= 0) return null; // connection closed
-            head.Write(buffer, 0, read);
-            if (head.Length > MaxHeaderBytes) return null;
-
-            var arr = head.GetBuffer();
-            headerEnd = FindHeaderEnd(arr, (int)head.Length);
+            if (!firstRequest)
+            {
+                // Once bytes arrive on an idle keep-alive socket, enforce header timeout.
+                headerCts.CancelAfter(HeaderReadTimeout);
+                firstRequest = true;
+            }
+            headerEnd = FindHeaderEnd(reader.Span);
         }
 
-        var headBytes = head.GetBuffer();
-        var headText = Encoding.ASCII.GetString(headBytes, 0, headerEnd);
+        if (headerEnd > MaxHeaderBytes)
+        {
+            await WriteBadRequestAsync(stream, "header too large", ct).ConfigureAwait(false);
+            return null;
+        }
+
+        var headText = Encoding.ASCII.GetString(reader.Span[..headerEnd]);
+        reader.Consume(headerEnd + 4);
+
         var lines = headText.Split("\r\n", StringSplitOptions.None);
         if (lines.Length == 0) return null;
 
         var parts = lines[0].Split(' ', 3);
-        if (parts.Length < 2) return null;
+        if (parts.Length < 2)
+        {
+            await WriteBadRequestAsync(stream, "invalid request line", ct).ConfigureAwait(false);
+            return null;
+        }
         var method = parts[0];
         var target = parts[1];
 
@@ -369,7 +480,25 @@ public sealed class MiniHttpServer : IDisposable
             if (line.Length == 0) continue;
             var colon = line.IndexOf(':');
             if (colon <= 0) continue;
-            headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+            var name = line[..colon].Trim();
+            var value = line[(colon + 1)..].Trim();
+            if (headers.TryGetValue(name, out var existing))
+            {
+                if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.Equals(existing, value, StringComparison.Ordinal))
+                    {
+                        await WriteBadRequestAsync(stream, "conflicting Content-Length headers", ct).ConfigureAwait(false);
+                        return null;
+                    }
+                    continue;
+                }
+                headers[name] = existing + ", " + value;
+            }
+            else
+            {
+                headers[name] = value;
+            }
         }
 
         var path = target;
@@ -383,30 +512,60 @@ public sealed class MiniHttpServer : IDisposable
 
         // ---- optional body ----
         var body = Array.Empty<byte>();
-        var contentLength = headers.TryGetValue("Content-Length", out var clStr) && int.TryParse(clStr, out var cl) ? cl : 0;
+        var contentLength = 0;
+        if (headers.TryGetValue("Content-Length", out var clStr))
+        {
+            if (!int.TryParse(clStr, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out contentLength) ||
+                contentLength < 0)
+            {
+                await WriteBadRequestAsync(stream, "invalid Content-Length header", ct).ConfigureAwait(false);
+                return null;
+            }
+            if (contentLength > MaxBodyBytes)
+            {
+                await WriteBadRequestAsync(stream, "request body too large", ct).ConfigureAwait(false);
+                return null;
+            }
+        }
+
         var chunked = headers.TryGetValue("Transfer-Encoding", out var te)
                       && te.Contains("chunked", StringComparison.OrdinalIgnoreCase);
 
-        // Bytes already buffered past the header terminator belong to the body.
-        var alreadyRead = (int)head.Length - (headerEnd + 4);
+        if (chunked && headers.ContainsKey("Content-Length"))
+        {
+            await WriteBadRequestAsync(stream, "conflicting Transfer-Encoding and Content-Length headers", ct).ConfigureAwait(false);
+            return null;
+        }
 
         if (chunked)
         {
-            body = await ReadChunkedBodyAsync(stream, headBytes, headerEnd + 4, alreadyRead, ct).ConfigureAwait(false);
+            using var bodyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            bodyCts.CancelAfter(BodyReadTimeout);
+            var chunkedBody = await ReadChunkedBodyAsync(reader, bodyCts.Token).ConfigureAwait(false);
+            if (chunkedBody is null)
+            {
+                await WriteBadRequestAsync(stream, "invalid or truncated chunked body", ct).ConfigureAwait(false);
+                return null;
+            }
+            body = chunkedBody;
         }
         else if (contentLength > 0)
         {
-            if (contentLength > MaxBodyBytes) return null;
+            using var bodyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            bodyCts.CancelAfter(BodyReadTimeout);
             body = new byte[contentLength];
-            var copied = Math.Min(alreadyRead, contentLength);
-            if (copied > 0) Buffer.BlockCopy(headBytes, headerEnd + 4, body, 0, copied);
-
-            var offset = copied;
+            var offset = 0;
             while (offset < contentLength)
             {
-                var read = await stream.ReadAsync(body.AsMemory(offset, contentLength - offset), ct).ConfigureAwait(false);
-                if (read <= 0) break;
-                offset += read;
+                if (reader.Available == 0)
+                {
+                    var read = await reader.FillAsync(bodyCts.Token).ConfigureAwait(false);
+                    if (read <= 0) return null; // truncated body on EOF
+                }
+                var take = Math.Min(reader.Available, contentLength - offset);
+                reader.Span[..take].CopyTo(body.AsSpan(offset, take));
+                reader.Consume(take);
+                offset += take;
             }
         }
 
@@ -433,81 +592,90 @@ public sealed class MiniHttpServer : IDisposable
         };
     }
 
-    private static async Task<byte[]> ReadChunkedBodyAsync(
-        NetworkStream stream, byte[] buffered, int start, int available, CancellationToken ct)
+    private static async Task WriteBadRequestAsync(NetworkStream stream, string message, CancellationToken ct)
+    {
+        try
+        {
+            var payload = Encoding.UTF8.GetBytes($"{{\"error\":\"bad_request\",\"message\":{JsonString(message)}}}");
+            var head = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(head, ct).ConfigureAwait(false);
+            await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+        }
+        catch { /* best effort */ }
+    }
+
+    private static async Task<byte[]?> ReadChunkedBodyAsync(ConnectionReader reader, CancellationToken ct)
     {
         var sink = new MemoryStream();
-        var staging = new MemoryStream();
-        if (available > 0) staging.Write(buffered, start, available);
 
-        async Task EnsureAsync(int needed)
+        async Task<string?> ReadLineAsync()
         {
-            while (staging.Length < needed)
-            {
-                var tmp = new byte[8192];
-                var n = await stream.ReadAsync(tmp, ct).ConfigureAwait(false);
-                if (n <= 0) break;
-                var pos = staging.Position;
-                staging.Position = staging.Length;
-                staging.Write(tmp, 0, n);
-                staging.Position = pos;
-            }
-        }
-
-        string ReadLine()
-        {
-            var sb = new StringBuilder();
             while (true)
             {
-                var b = staging.ReadByte();
-                if (b < 0) break;
-                if (b == '\n')
+                var span = reader.Span;
+                var lf = span.IndexOf((byte)'\n');
+                if (lf >= 0)
                 {
-                    if (sb.Length > 0 && sb[^1] == '\r') sb.Length--;
-                    break;
+                    var lineLen = lf > 0 && span[lf - 1] == '\r' ? lf - 1 : lf;
+                    var line = Encoding.ASCII.GetString(span[..lineLen]);
+                    reader.Consume(lf + 1);
+                    return line;
                 }
-
-                sb.Append((char)b);
+                if (span.Length > MaxHeaderBytes) return null;
+                if (await reader.FillAsync(ct).ConfigureAwait(false) <= 0) return null;
             }
-
-            return sb.ToString();
         }
 
         while (true)
         {
-            await EnsureAsync((int)staging.Length + 1).ConfigureAwait(false);
-            var sizeLine = ReadLine();
+            var sizeLine = await ReadLineAsync().ConfigureAwait(false);
+            if (sizeLine is null) return null;
             var semi = sizeLine.IndexOf(';');
             if (semi >= 0) sizeLine = sizeLine[..semi];
-            if (!int.TryParse(sizeLine.Trim(), System.Globalization.NumberStyles.HexNumber, null, out var size)) break;
+            sizeLine = sizeLine.Trim();
+            if (sizeLine.Length == 0 || sizeLine.Length > 8) return null;
+            if (!long.TryParse(sizeLine, System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture, out var size))
+                return null;
+            if (size < 0 || size > MaxBodyBytes || sink.Length + size > MaxBodyBytes)
+                return null;
+
             if (size == 0)
             {
-                // consume trailer + final CRLF
-                await EnsureAsync((int)staging.Length + 1).ConfigureAwait(false);
-                ReadLine();
+                // Consume optional trailer lines until the terminating empty line.
+                while (true)
+                {
+                    var trailer = await ReadLineAsync().ConfigureAwait(false);
+                    if (trailer is null) return null;
+                    if (trailer.Length == 0) break;
+                }
                 break;
             }
 
-            await EnsureAsync((int)staging.Length + size + 1).ConfigureAwait(false);
-            var chunk = new byte[size];
-            for (var i = 0; i < size; i++)
+            var remaining = (int)size;
+            while (remaining > 0)
             {
-                var b = staging.ReadByte();
-                if (b < 0) break; // EnsureAsync above guarantees availability
-                chunk[i] = (byte)b;
+                if (reader.Available == 0)
+                {
+                    if (await reader.FillAsync(ct).ConfigureAwait(false) <= 0) return null;
+                }
+                var take = Math.Min(reader.Available, remaining);
+                sink.Write(reader.Span[..take]);
+                reader.Consume(take);
+                remaining -= take;
             }
 
-            sink.Write(chunk, 0, size);
-            await EnsureAsync((int)staging.Length + 1).ConfigureAwait(false);
-            ReadLine(); // trailing CRLF of the chunk
+            var crlf = await ReadLineAsync().ConfigureAwait(false);
+            if (crlf is null || crlf.Length != 0) return null;
         }
 
         return sink.ToArray();
     }
 
-    private static int FindHeaderEnd(byte[] buf, int len)
+    private static int FindHeaderEnd(ReadOnlySpan<byte> buf)
     {
-        for (var i = 0; i + 3 < len; i++)
+        for (var i = 0; i + 3 < buf.Length; i++)
         {
             if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10)
                 return i;
@@ -518,9 +686,9 @@ public sealed class MiniHttpServer : IDisposable
 
     public void Dispose()
     {
-        try { cts.Cancel(); } catch { /* already disposed */ }
         Stop();
-        try { cts.Dispose(); } catch { /* already disposed */ }
+        try { runCts.Dispose(); } catch { /* already disposed */ }
+        connectionSlots.Dispose();
         _ = acceptLoop;
     }
 }

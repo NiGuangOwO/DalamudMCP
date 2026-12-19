@@ -42,7 +42,7 @@ internal sealed record CombatOutcomeGuard(string Stream, long Cursor, uint Terri
     {
         if (!isRunning || !string.Equals(streamId, Stream, StringComparison.Ordinal) || Cursor > buffer.LastId)
             return Unknown("chat_stream_unavailable_or_changed", true);
-        if (fight is null) return Unknown("encounter_not_retained_in_this_session", false);
+        if (fight is null) return Unknown("encounter_not_retained_in_this_session", true);
         if (fight.PartialStart || fight.TerritoryId != Territory)
             return Unknown("partial_start_or_wrong_territory", true);
         if (fight.EndedAt is not { } ended) return Unknown("combat_still_active", false);

@@ -8,6 +8,7 @@ public sealed class Configuration { public bool AllowMutatingTools { get; set; }
 public sealed class PluginInterface { public UiBuilder UiBuilder { get; } = new(); }
 public sealed class UiBuilder
 {
+    public IntPtr WindowHandlePtr { get; set; }
     public event Action? Draw;
     public void FireDraw() => Draw?.Invoke();
 }

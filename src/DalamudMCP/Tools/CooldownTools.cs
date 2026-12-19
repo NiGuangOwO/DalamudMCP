@@ -27,11 +27,9 @@ internal static unsafe class CooldownTools
     /// <summary>The recast group slots the client keeps; GetRecastGroup can report no group as -1.</summary>
     private const int RecastGroupCount = 80;
 
-    /// <summary>
-    /// Each ClassJobCategory row flags its jobs in a bool column named after the abbreviation, so
-    /// the lookup is resolved once per job instead of per action row.
-    /// </summary>
-    private static readonly ConcurrentDictionary<string, PropertyInfo?> CategoryFlags = new();
+    private sealed record ActionMeta(uint ActionId, string Name, byte ClassJobLevel, byte CooldownGroup, byte AdditionalCooldownGroup);
+
+    private static readonly ConcurrentDictionary<(uint JobId, bool InPvP), ActionMeta[]> JobActionCache = new();
 
     public static void Register(ToolRegistry registry, GameServices svc)
     {
@@ -52,6 +50,9 @@ internal static unsafe class CooldownTools
         if (!svc.ClientState.IsLoggedIn)
             throw new ToolException("not logged in");
 
+        if (!svc.PlayerState.IsLoaded)
+            throw new ToolException("the local player state is not loaded");
+
         if (svc.ObjectTable.LocalPlayer is null)
             throw new ToolException("the local player is not available");
 
@@ -66,29 +67,60 @@ internal static unsafe class CooldownTools
         var jobAbbreviation = job?.Abbreviation.ExtractText();
         var categories = svc.Sheet<LuminaClassJobCategory>();
 
-        var rows = new List<(uint ActionId, string Name, int Group, RecastState State)>();
-
-        foreach (var action in svc.Sheet<LuminaAction>())
+        var actions = JobActionCache.GetOrAdd((jobId, inPvP), key =>
         {
-            if (action.IsPvP != inPvP) continue;
-            if (!inPvP && (action.ClassJobLevel == 0 || action.ClassJobLevel > level)) continue;
-            if (!IsJobAbility(action, jobId, jobAbbreviation, categories)) continue;
-            // Sheet groups are one-based; the shared GCD would bury ability recharges.
-            if (action.CooldownGroup is 0 or CombatFrameProjection.GcdSheetGroup) continue;
+            var list = new List<ActionMeta>();
+            var flag = string.IsNullOrEmpty(jobAbbreviation)
+                ? null
+                : typeof(LuminaClassJobCategory).GetProperty(jobAbbreviation);
+            var getter = flag is not null && flag.PropertyType == typeof(bool)
+                ? (Func<LuminaClassJobCategory, bool>)(c => flag.GetValue(c) is true)
+                : null;
+            foreach (var action in svc.Sheet<LuminaAction>())
+            {
+                if (!action.IsPlayerAction || action.IsPvP != key.InPvP) continue;
+                if (action.CooldownGroup == 0 && action.AdditionalCooldownGroup == 0) continue;
+                if (action.CooldownGroup == CombatFrameProjection.GcdSheetGroup && action.AdditionalCooldownGroup == 0) continue;
+                var belongs = action.ClassJob.IsValid && action.ClassJob.RowId == key.JobId;
+                if (!belongs && getter is not null)
+                {
+                    var cat = categories.GetRowOrDefault(action.ClassJobCategory.RowId);
+                    if (cat.HasValue) belongs = getter(cat.Value);
+                }
+                if (!belongs) continue;
+                list.Add(new ActionMeta(action.RowId, action.Name.ExtractText(), action.ClassJobLevel,
+                    action.CooldownGroup, action.AdditionalCooldownGroup));
+            }
+            return list.ToArray();
+        });
 
-            // The runtime recast group is authoritative: the sheet column is the starting value,
-            // and charge-based or combo actions can be moved to a different group.
-            var group = manager->GetRecastGroup((int)ActionType.Action, action.RowId);
-            if (group is < 0 or >= RecastGroupCount) continue;
+        var rows = new List<(uint ActionId, string Name, int Group, RecastState State)>();
+        var seenGroups = new HashSet<int>();
 
-            var detail = manager->GetRecastGroupDetail(group);
-            if (detail == null || !detail->IsActive) continue;
+        foreach (var meta in actions)
+        {
+            if (!inPvP && (meta.ClassJobLevel == 0 || meta.ClassJobLevel > level)) continue;
+            if (manager->GetAdjustedActionId(meta.ActionId) != meta.ActionId) continue;
 
-            var state = DescribeRecast(detail->Elapsed,
-                ActionManager.GetAdjustedRecastTime(ActionType.Action, action.RowId) / 1000f,
-                manager->GetCurrentCharges(action.RowId), ActionManager.GetMaxCharges(action.RowId, 0));
-            if (state is null || state.FullRecharge <= 0) continue;
-            rows.Add((action.RowId, action.Name.ExtractText(), group, state));
+            void ProbeGroup(int group)
+            {
+                if (group is < 0 or >= RecastGroupCount) return;
+                if (group == CombatFrameProjection.GcdSheetGroup - 1) return;
+                var detail = manager->GetRecastGroupDetail(group);
+                if (detail == null || !detail->IsActive) return;
+
+                var state = DescribeRecast(detail->Elapsed,
+                    ActionManager.GetAdjustedRecastTime(ActionType.Action, meta.ActionId) / 1000f,
+                    manager->GetCurrentCharges(meta.ActionId), ActionManager.GetMaxCharges(meta.ActionId, 0));
+                if (state is null || state.FullRecharge <= 0) return;
+                if (seenGroups.Add(group))
+                    rows.Add((meta.ActionId, meta.Name, group, state));
+            }
+
+            if (meta.CooldownGroup is not 0 and not CombatFrameProjection.GcdSheetGroup)
+                ProbeGroup(manager->GetRecastGroup((int)ActionType.Action, meta.ActionId));
+            if (meta.AdditionalCooldownGroup != 0)
+                ProbeGroup(manager->GetAdditionalRecastGroup(ActionType.Action, meta.ActionId));
         }
 
         rows.Sort(static (left, right) => right.State.FullRecharge.CompareTo(left.State.FullRecharge));
@@ -127,30 +159,6 @@ internal static unsafe class CooldownTools
             result["note"] = "no active non-GCD recharge found; this does not establish that every action is usable";
 
         return result;
-    }
-
-    /// <summary>
-    /// True when the action belongs to the current job: job-bound actions carry the class/job id
-    /// directly. Categories also cover inherited class actions, not just role actions.
-    /// </summary>
-    private static bool IsJobAbility(LuminaAction action, uint jobId, string? jobAbbreviation,
-        ExcelSheet<LuminaClassJobCategory> categories)
-    {
-        if (action.ClassJob.IsValid && action.ClassJob.RowId == jobId)
-            return true;
-
-        if (string.IsNullOrEmpty(jobAbbreviation))
-            return false;
-
-        var category = categories.GetRowOrDefault(action.ClassJobCategory.RowId);
-        if (category is null)
-            return false;
-
-        var flag = CategoryFlags.GetOrAdd(jobAbbreviation, static name => typeof(LuminaClassJobCategory).GetProperty(name));
-
-        return flag is not null
-            && flag.PropertyType == typeof(bool)
-            && flag.GetValue(category.Value) is true;
     }
 
     internal sealed record RecastState(float AvailableIn, float NextCharge, float FullRecharge,

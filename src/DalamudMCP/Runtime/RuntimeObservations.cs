@@ -40,13 +40,26 @@ internal sealed class RuntimeObservations : IDisposable
     private bool disposed;
     internal Func<MethodInfo,Action<object[]>,IDisposable>? InstallNative { get; init; }
     internal RuntimeObservations(RuntimeCatalog catalog,Func<bool> allowed){this.catalog=catalog;this.allowed=allowed;}
+    private static void RunCleanups(List<Action> cleanups)
+    {
+        foreach (var cleanup in cleanups)
+        {
+            try { cleanup(); } catch { /* isolate failures so remaining hooks are always removed */ }
+        }
+    }
+
     internal void Tick()
     {
+        List<Action>? cleanups = null;
         lock(sync)
         {
             foreach(var observation in observations.Values.ToArray())
             {
-                if(!allowed()||DateTime.UtcNow>=observation.Expires||observation.Recorded>=observation.MaxRecords){Remove(observation.Id);continue;}
+                if(!allowed()||DateTime.UtcNow>=observation.Expires||observation.Recorded>=observation.MaxRecords)
+                {
+                    if(RemoveLocked(observation.Id) is {} c){cleanups??=new();cleanups.Add(c);}
+                    continue;
+                }
                 if(observation.Mode!="Memwatch"||DateTime.UtcNow<observation.NextPoll)continue;
                 observation.NextPoll=DateTime.UtcNow.AddMilliseconds(observation.PollMs);
                 try
@@ -55,9 +68,14 @@ internal sealed class RuntimeObservations : IDisposable
                     if(observation.Last is null||!bytes.SequenceEqual(observation.Last))Record(observation,new JObject{["address"]="0x"+observation.Address.ToString("X"),["hex"]=Convert.ToHexString(bytes)});
                     observation.Last=bytes;
                 }
-                catch(ToolException ex){Record(observation,new JObject{["error"]=ex.Message});Remove(observation.Id);}
+                catch(ToolException ex)
+                {
+                    Record(observation,new JObject{["error"]=ex.Message});
+                    if(RemoveLocked(observation.Id) is {} c){cleanups??=new();cleanups.Add(c);}
+                }
             }
         }
+        if(cleanups is not null)RunCleanups(cleanups);
     }
     private void Record(Observation observation,JObject data)
     {
@@ -71,11 +89,19 @@ internal sealed class RuntimeObservations : IDisposable
     }
     internal object Manage(JObject args)
     {
+        Tick();
+        var action=args.Value<string>("action");
+        if(action=="Remove")
+        {
+            Action? cleanup;
+            bool removed;
+            lock(sync){removed=observations.Remove(args.Value<string>("id")??"",out var obs);cleanup=removed?obs?.Cleanup:null;}
+            try{cleanup?.Invoke();}catch{ }
+            return new { removed };
+        }
         lock(sync)
         {
-            Tick();var action=args.Value<string>("action");
             if(action=="List")return new { observations=observations.Values.Select(o=>new{id=o.Id,mode=o.Mode,expiresUtc=o.Expires,records=o.Recorded,maxRecords=o.MaxRecords}).ToArray() };
-            if(action=="Remove")return new { removed=Remove(args.Value<string>("id")??"") };
             if(action!="Add")throw new ToolException("action must be Add, List or Remove");
             if(!allowed())throw new ToolException("Mutating tools are disabled");
             if(observations.Count>=16)throw new ToolException("16 active observations reached");
@@ -117,7 +143,7 @@ internal sealed class RuntimeObservations : IDisposable
                         try{managed.Patch(method,typeof(RuntimeObservations).GetMethod(nameof(Prefix),BindingFlags.NonPublic|BindingFlags.Static)!);}
                         catch{Patches.Remove(method);throw;}
                     }
-                    observation.Cleanup=()=>{lock(PatchLock){managed.Unpatch(method);Patches.Remove(method);}};
+                    observation.Cleanup=()=>{lock(PatchLock){try{managed.Unpatch(method);}finally{Patches.Remove(method);}}};
                 }
             }
             else throw new ToolException("Supported modes: Memwatch, Hostevent, Managedhook, Hook");
@@ -136,10 +162,10 @@ internal sealed class RuntimeObservations : IDisposable
         Action<object?,object[]>? callback;lock(PatchLock)Patches.TryGetValue(__originalMethod,out callback);
         try{callback?.Invoke(__instance,__args);}catch{ /* An observer must not replace plugin behavior. */ }
     }
-    private bool Remove(string id)
+    private Action? RemoveLocked(string id)
     {
-        if(!observations.Remove(id,out var observation))return false;
-        observation.Cleanup?.Invoke();return true;
+        if(!observations.Remove(id,out var observation))return null;
+        return observation.Cleanup;
     }
     internal object Evidence(JObject args)
     {
@@ -161,5 +187,16 @@ internal sealed class RuntimeObservations : IDisposable
         var timeout=RuntimeCatalog.Int(args,"timeoutMs",0,15000,5000);var until=DateTime.UtcNow.AddMilliseconds(timeout);
         do{var result=Evidence(args);if(result is JObject json&&((JArray)json["items"]!).Count!=0||DateTime.UtcNow>=until||disposed)return result;await Task.Delay(50).ConfigureAwait(false);}while(true);
     }
-    public void Dispose(){lock(sync){disposed=true;foreach(var id in observations.Keys.ToArray())Remove(id);evidence.Clear();}}
+    public void Dispose()
+    {
+        var cleanups = new List<Action>();
+        lock(sync)
+        {
+            disposed=true;
+            foreach(var id in observations.Keys.ToArray())
+                if(RemoveLocked(id) is {} c)cleanups.Add(c);
+            evidence.Clear();
+        }
+        RunCleanups(cleanups);
+    }
 }

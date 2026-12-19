@@ -8,7 +8,7 @@ if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Install Visual S
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'Visual Studio C++ x64 Build Tools not found.' }
 $vc = Get-ChildItem -LiteralPath (Join-Path $vs 'VC/Tools/MSVC') -Directory |
-    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin/Hostx64/x64/cl.exe') } |
+    Where-Object { $_.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin/Hostx64/x64/cl.exe')) } |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
 if (!$vc) { throw 'MSVC x64 compiler not found.' }
 

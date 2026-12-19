@@ -116,7 +116,7 @@ internal static class CallbackTools
     {
         var dryRun = CheckboxTools.StrictBoolean(args, "dryRun", false);
         var close = CheckboxTools.StrictBoolean(args, "close", false);
-        var values = ReadCallbackArray(args, "values", JTokenType.Integer);
+        var values = ReadCallbackValues(args);
         var types = ReadCallbackArray(args, "types", JTokenType.String);
         var strings = ReadCallbackArray(args, "strings", JTokenType.String);
         if (types.Count != 0 && types.Count != values.Count)
@@ -130,36 +130,56 @@ internal static class CallbackTools
 
         for (var i = 0; i < values.Count; i++)
         {
-            if (!int.TryParse(values[i].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
-                throw new ToolException($"values[{i}] must be a signed 32-bit integer");
             var requested = types.Count > 0 ? types[i].Value<string>()! : "int";
             var text = strings.Count > 0 ? strings[i].Value<string>()! : string.Empty;
+            var token = values[i];
 
             switch (requested.ToLowerInvariant())
             {
                 case "int":
+                    if (token.Type != JTokenType.Integer || !int.TryParse(token.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var intVal))
+                        throw new ToolException($"values[{i}] must be a signed 32-bit integer");
                     payload[i].Type = AtkValueType.Int;
-                    payload[i].Int = number;
-                    described.Add(new JObject { ["type"] = "int", ["value"] = number });
+                    payload[i].Int = intVal;
+                    described.Add(new JObject { ["type"] = "int", ["value"] = intVal });
                     break;
 
                 case "uint":
+                {
+                    if (token.Type != JTokenType.Integer)
+                        throw new ToolException($"values[{i}] must be an integer for uint");
+                    uint uintVal;
+                    if (uint.TryParse(token.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var u))
+                        uintVal = u;
+                    else if (int.TryParse(token.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var s))
+                        uintVal = unchecked((uint)s);
+                    else
+                        throw new ToolException($"values[{i}] is out of range for uint");
                     payload[i].Type = AtkValueType.UInt;
-                    payload[i].UInt = unchecked((uint)number);
-                    described.Add(new JObject { ["type"] = "uint", ["value"] = payload[i].UInt });
+                    payload[i].UInt = uintVal;
+                    described.Add(new JObject { ["type"] = "uint", ["value"] = uintVal });
                     break;
+                }
 
                 case "bool":
+                    if (token.Type != JTokenType.Integer || !int.TryParse(token.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var boolNum))
+                        throw new ToolException($"values[{i}] must be an integer (0/1) for bool");
                     payload[i].Type = AtkValueType.Bool;
-                    payload[i].Byte = number == 0 ? (byte)0 : (byte)1;
-                    described.Add(new JObject { ["type"] = "bool", ["value"] = number != 0 });
+                    payload[i].Byte = boolNum == 0 ? (byte)0 : (byte)1;
+                    described.Add(new JObject { ["type"] = "bool", ["value"] = boolNum != 0 });
                     break;
 
                 case "float":
+                {
+                    if (token.Type is not (JTokenType.Float or JTokenType.Integer) ||
+                        !float.TryParse(token.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var floatVal) ||
+                        !float.IsFinite(floatVal))
+                        throw new ToolException($"values[{i}] must be a finite number for float");
                     payload[i].Type = AtkValueType.Float;
-                    payload[i].Float = number;
-                    described.Add(new JObject { ["type"] = "float", ["value"] = payload[i].Float });
+                    payload[i].Float = floatVal;
+                    described.Add(new JObject { ["type"] = "float", ["value"] = floatVal });
                     break;
+                }
 
                 case "string":
                     ValidateCallbackString(text, i);
@@ -175,6 +195,9 @@ internal static class CallbackTools
         var unit = UiTools.ResolveObservedAddon(args);
         if (MemoryProbe.Query((ulong)(nint)AtkUnitBase.MemberFunctionPointers.FireCallback)?.Executable != true)
             throw new ToolException("native addon FireCallback entry point is unavailable");
+        if (managedStrings.Any(s => s is not null) &&
+            MemoryProbe.Query((ulong)(nint)AtkValue.MemberFunctionPointers.SetManagedString)?.Executable != true)
+            throw new ToolException("native AtkValue.SetManagedString entry point is unavailable");
         // The callback can close the addon; do not dereference its pointer after dispatch.
         var result = new JObject
         {
@@ -466,8 +489,8 @@ internal static class CallbackTools
                 "no loaded addon named 'ContentsFinder' was found; open the duty finder first, or pass the addon's raw addonId.");
         }
 
-        if (!string.Equals(unit->NameString, "ContentsFinder", StringComparison.Ordinal))
-            throw new ToolException("this tool requires the ContentsFinder addon; refusing a different native layout");
+        if (!unit->IsReady || !string.Equals(unit->NameString, "ContentsFinder", StringComparison.Ordinal))
+            throw new ToolException("this tool requires a ready ContentsFinder addon; refusing a different native layout");
         var list = ((AddonContentsFinder*)unit)->DutyList;
         if (list is null)
         {
@@ -475,7 +498,7 @@ internal static class CallbackTools
         }
 
         var items = list->Items;
-        var total = items.Count;
+        var total = Math.Min(items.Count, 4096);
         var selectedIndex = list->SelectedItemIndex;
 
         // AutoDuty's HeadersCount: the number of section headers strictly above the selected
@@ -578,8 +601,8 @@ internal static class CallbackTools
             };
         }
 
-        if (!string.Equals(unit->NameString, "ContentsFinder", StringComparison.Ordinal))
-            throw new ToolException("this tool requires the ContentsFinder addon; refusing a different native layout");
+        if (!unit->IsReady || !unit->IsVisible || !string.Equals(unit->NameString, "ContentsFinder", StringComparison.Ordinal))
+            throw new ToolException("this tool requires a ready, visible ContentsFinder addon; refusing a different native layout");
         var addon = (AddonContentsFinder*)unit;
         var list = addon->DutyList;
         if (list is null)
@@ -588,13 +611,21 @@ internal static class CallbackTools
         }
 
         var selectedIndex = list->SelectedItemIndex;
+        if (selectedIndex < 0 || selectedIndex >= list->Items.Count)
+            return Json.ToolError($"no valid duty list row is selected (selectedIndex={selectedIndex}, count={list->Items.Count})");
+        if (MemoryProbe.Query((ulong)(nint)AtkUnitBase.MemberFunctionPointers.FireCallback)?.Executable != true)
+            throw new ToolException("native addon FireCallback entry point is unavailable");
+
+        // Snapshot addon identity before close=true callback can destroy the addon.
+        var addonNameSnapshot = unit->NameString;
+        var addonIdSnapshot = unit->Id;
         var section = DutySectionCallbackValue(list, selectedIndex);
         var accepted = FireDutySectionCallback(unit, section);
 
         return new JObject
         {
-            ["addon"] = unit->NameString,
-            ["addonId"] = unit->Id,
+            ["addon"] = addonNameSnapshot,
+            ["addonId"] = addonIdSnapshot,
             ["selectedIndex"] = selectedIndex,
             ["headersAboveSelected"] = section - 1,
             ["sectionCallbackValue"] = section,
@@ -619,6 +650,7 @@ internal static class CallbackTools
     private static unsafe bool FireDutySectionCallback(AtkUnitBase* unit, uint section)
     {
         var payload = stackalloc AtkValue[2];
+        new Span<AtkValue>(payload, 2).Clear();
         payload[0].Type = AtkValueType.Int;
         payload[0].Int = 3;
         payload[1].Type = AtkValueType.UInt;
@@ -638,43 +670,51 @@ internal static class CallbackTools
     /// </summary>
     private static unsafe string? ReadItemText(AtkComponentTreeListItem* item)
     {
-        for (var i = 0; i < item->StringValues.Count; i++)
+        var strCount = Math.Min(item->StringValues.Count, 32);
+        for (var i = 0; i < strCount; i++)
         {
             var s = item->StringValues[i];
-            if (s.HasValue)
+            if (s.HasValue && s.Value is not null)
             {
-                var text = s.ToString();
+                var text = MemoryProbe.TryReadCString((ulong)(nuint)s.Value, 512, out _);
                 if (!string.IsNullOrWhiteSpace(text))
-                {
                     return text;
-                }
             }
         }
 
         var renderer = item->Renderer;
         if (renderer is null)
-        {
             return null;
-        }
 
-        var uld = &renderer->UldManager;
-        var count = Math.Min((int)uld->NodeListCount, 128);
+        var rendererCopy = MemoryProbe.TryReadStruct<AtkComponentListItemRenderer>((ulong)(nuint)renderer, out _);
+        if (!rendererCopy.HasValue || rendererCopy.Value.UldManager.NodeList is null)
+            return null;
+
+        var listPtr = (nuint)rendererCopy.Value.UldManager.NodeList;
+        var count = Math.Min((int)rendererCopy.Value.UldManager.NodeListCount, 128);
         for (var i = 0; i < count; i++)
         {
-            var node = uld->NodeList[i];
-            if (node is null || node->Type != NodeType.Text)
-            {
-                continue;
-            }
-
-            var text = ((AtkTextNode*)node)->NodeText.ToString();
+            var nodePtrVal = MemoryProbe.TryReadStruct<ulong>(listPtr + (nuint)(i * IntPtr.Size), out _);
+            if (!nodePtrVal.HasValue || nodePtrVal.Value == 0) continue;
+            var res = MemoryProbe.TryReadStruct<AtkResNode>(nodePtrVal.Value, out _);
+            if (!res.HasValue || res.Value.Type != NodeType.Text) continue;
+            var textNode = MemoryProbe.TryReadStruct<AtkTextNode>(nodePtrVal.Value, out _);
+            if (!textNode.HasValue || textNode.Value.NodeText.StringPtr.Value is null) continue;
+            var text = MemoryProbe.TryReadCString((ulong)(nuint)textNode.Value.NodeText.StringPtr.Value, 512, out _);
             if (!string.IsNullOrWhiteSpace(text))
-            {
                 return text;
-            }
         }
 
         return null;
+    }
+
+    private static JArray ReadCallbackValues(JObject args)
+    {
+        if (args["values"] == null) return new JArray();
+        if (args["values"] is not JArray array || array.Count > MaxCallbackValues ||
+            array.Any(v => v.Type is not (JTokenType.Integer or JTokenType.Float)))
+            throw new ToolException($"values must be an array of at most {MaxCallbackValues} numeric values");
+        return array;
     }
 
     private static JArray ReadCallbackArray(JObject args, string name, JTokenType itemType)

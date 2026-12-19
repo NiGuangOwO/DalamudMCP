@@ -32,15 +32,16 @@ internal static unsafe class NativeAddonCheckpoint
     {
         var unit = FindVisible(name);
         if (unit is null || !unit->IsReady) return null;
+        var useContains = expectedText is not null && !expectedText.Contains(@"\u");
         var args = new JObject
         {
             ["addonId"] = unit->Id,
             ["includeAtkValues"] = false,
-            ["maxNodeTexts"] = 24,
+            ["maxNodeTexts"] = expectedText is not null && !useContains ? 200 : 24,
             ["maxTextLength"] = 512,
         };
-        if (expectedText is not null && !expectedText.Contains(@"\u"))
-            args["contains"] = expectedText;
+        if (useContains)
+            args["contains"] = expectedText!.Length > 256 ? expectedText[..256] : expectedText;
         var read = (JObject)UiTools.ReadAddonText(args);
         if (!read.Value<bool>("available") || !read.Value<bool>("visible")) return null;
         var nodes = read["nodeTexts"] as JArray ?? new JArray();

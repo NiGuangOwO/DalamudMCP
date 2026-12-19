@@ -14,13 +14,13 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
@@ -28,7 +28,22 @@ jobs:
       - name: Download Dalamud
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile latest.zip
+          $url = 'https://goatcorp.github.io/dalamud-distrib/latest.zip'
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile latest.zip -TimeoutSec 120
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path latest.zip))
+              try { if ($zip.Entries.Count -lt 1) { throw 'Empty Dalamud archive' } } finally { $zip.Dispose() }
+              $ok = $true
+              break
+            } catch {
+              if ($i -eq 3) { throw }
+              Start-Sleep -Seconds (5 * $i)
+            }
+          }
+          if (-not $ok) { throw 'Failed to download Dalamud SDK' }
           Expand-Archive -Force latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
 
       # Release builds run DalamudPackager, which writes the manifest and
@@ -71,12 +86,45 @@ jobs:
       - name: Test ImGui frame diagnostics and input
         run: dotnet run --project tests/ImGuiInputTest -c Release "-p:DalamudDir=$env:APPDATA/XIVLauncher/addon/Hooks/dev"
 
+      - name: Test additional offline suites
+        shell: pwsh
+        env:
+          DALAMUD_HOME: ${{ env.APPDATA }}\XIVLauncher\addon\Hooks\dev
+        run: |
+          $dalamud = "$env:APPDATA/XIVLauncher/addon/Hooks/dev"
+          $suites = @(
+            @{ Project = 'tests/NetworkPacketTest'; Extra = @() },
+            @{ Project = 'tests/AgentGuidanceTest'; Extra = @() },
+            @{ Project = 'tests/AddonGeometryTest'; Extra = @() },
+            @{ Project = 'tests/AddonQueryTest'; Extra = @() },
+            @{ Project = 'tests/BuildIdentityTest'; Extra = @() },
+            @{ Project = 'tests/StatusSlotTest'; Extra = @() },
+            @{ Project = 'tests/PluginLoadTest'; Extra = @('-p:Platform=x64', '--', 'src/DalamudMCP/bin/x64/Release/DalamudMCP.dll') },
+            @{ Project = 'tests/LoadabilityCheck'; Extra = @('-p:Platform=x64', '--', 'src/DalamudMCP/bin/x64/Release/DalamudMCP.dll', $dalamud) },
+            @{ Project = 'tests/DevPluginTest'; Extra = @() },
+            @{ Project = 'tests/DalamudLogTest'; Extra = @() },
+            @{ Project = 'tests/ChatInputTest'; Extra = @() },
+            @{ Project = 'tests/IpcArgumentTest'; Extra = @() },
+            @{ Project = 'tests/SignatureScanTest'; Extra = @() },
+            @{ Project = 'tests/ItemHoldingsTest'; Extra = @() },
+            @{ Project = 'tests/RuntimeTest'; Extra = @() }
+          )
+          foreach ($s in $suites) {
+            Write-Host "=== $($s.Project) ==="
+            dotnet run --project $s.Project -c Release @($s.Extra)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Test skill synchronization
+        run: python -m unittest tests/AgentGuidanceTest/test_sync.py
+
       - name: Package agent guidance
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path agent-guidance | Out-Null
           $manifest = Get-Content src/DalamudMCP/bin/x64/Release/DalamudMCP/DalamudMCP.json -Raw | ConvertFrom-Json
           dotnet run --project tools/AgentGuidancePack -- $manifest.AssemblyVersion agent-guidance
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item docs/agent-setup.md,docs/dalamud-project.AGENTS.md agent-guidance/
 
       - name: Test release pipeline
@@ -92,28 +140,28 @@ jobs:
           $manifest = Get-Content release-assets/DalamudMCP.json -Raw | ConvertFrom-Json
           python build/release_pipeline.py validate --assets release-assets --version $manifest.AssemblyVersion --commit $env:GITHUB_SHA
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets
           path: release-assets/*
           if-no-files-found: error
           retention-days: 7
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: DalamudMCP-stdio-bridge
           path: bridge/DalamudMcpBridge/bin/Release/net10.0/dalamud-mcp-bridge*
           if-no-files-found: error
           retention-days: 30
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: DalamudMCP-agent-guidance
           path: agent-guidance/*
           if-no-files-found: error
           retention-days: 30
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: DalamudMCP
           path: src/DalamudMCP/bin/x64/Release/DalamudMCP/*

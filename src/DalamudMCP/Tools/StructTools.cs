@@ -205,10 +205,10 @@ internal static class StructTools
         var length = FieldExtent(gaugeType);
         var gaugeBase = managerAddress + JobGaugeManagerUnionOffset;
         var bytes = MemoryProbe.TryReadBytes(gaugeBase, length, out var gaugeError);
-        if (bytes is null)
+        if (bytes is null || bytes.Length < length)
         {
             result["available"] = false;
-            result["reason"] = $"could not read the gauge at 0x{gaugeBase:X}: {gaugeError}";
+            result["reason"] = $"could not read the gauge at 0x{gaugeBase:X}: {gaugeError ?? $"incomplete read {bytes?.Length ?? 0}/{length}"}";
             return result;
         }
 
@@ -268,10 +268,10 @@ internal static class StructTools
 
         var managerAddress = address + BattleCharaStatusManagerOffset;
         var managerBytes = MemoryProbe.TryReadBytes(managerAddress, StatusManagerSize, out var managerError);
-        if (managerBytes is null)
+        if (managerBytes is null || managerBytes.Length < StatusManagerSize)
         {
             result["available"] = false;
-            result["reason"] = $"could not read the status manager at 0x{managerAddress:X}: {managerError}";
+            result["reason"] = $"could not read the status manager at 0x{managerAddress:X}: {managerError ?? $"incomplete read {managerBytes?.Length ?? 0}/{StatusManagerSize}"}";
             return result;
         }
 
@@ -422,9 +422,18 @@ internal static class StructTools
                 var underlying = Enum.GetUnderlyingType(field.FieldType);
                 var boxed = BoxClr(raw, underlying);
                 entry["type"] = field.FieldType.Name;
-                entry["value"] = Enum.GetName(field.FieldType, boxed)
-                                 ?? Convert.ToInt64(boxed, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
-                entry["raw"] = Convert.ToInt64(boxed, CultureInfo.InvariantCulture);
+                if (underlying == typeof(ulong))
+                {
+                    var u = Convert.ToUInt64(boxed, CultureInfo.InvariantCulture);
+                    entry["value"] = Enum.GetName(field.FieldType, boxed) ?? u.ToString(CultureInfo.InvariantCulture);
+                    entry["raw"] = u.ToString(CultureInfo.InvariantCulture);
+                }
+                else
+                {
+                    var n = Convert.ToInt64(boxed, CultureInfo.InvariantCulture);
+                    entry["value"] = Enum.GetName(field.FieldType, boxed) ?? n.ToString(CultureInfo.InvariantCulture);
+                    entry["raw"] = n;
+                }
             }
             else
             {

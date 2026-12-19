@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using DalamudMCP.Mcp;
 using FFXIVClientStructs.FFXIV.Client.System.String;
@@ -14,9 +15,9 @@ namespace DalamudMCP.Tools;
 /// Every tool here is mutating: without the mutating-tool gate an agent cannot type
 /// into the game at all.
 /// </summary>
-internal static unsafe class ChatTools
+internal static class ChatTools
 {
-    public static void Register(ToolRegistry registry, GameServices svc)
+    public static void Register(ToolRegistry registry, GameServices svc, CancellationToken lifetime)
     {
         registry.Add(
             "send_chat",
@@ -43,9 +44,15 @@ internal static unsafe class ChatTools
                 true,
                 ("pluginName", "string", "Plugin InternalName (unload/reload)", false),
                 ("filePath", "string", "Full path to the plugin DLL (load/reload)", false)),
-            args => string.Equals(args.Value<string>("action"), "load", StringComparison.OrdinalIgnoreCase)
-                ? DevPluginTools.Load(svc, args)
-                : svc.Framework.RunOnFrameworkThread<object?>(() => ManagePlugin(svc, args)),
+            args =>
+            {
+                var action = args.Value<string>("action");
+                if (string.Equals(action, "load", StringComparison.OrdinalIgnoreCase))
+                    return DevPluginTools.Load(svc, args);
+                if (string.Equals(action, "reload", StringComparison.OrdinalIgnoreCase))
+                    return ReloadAsync(svc, args, lifetime);
+                return FrameworkWorkflow.Frame<object?>(svc.Framework, () => ManagePlugin(svc, args), lifetime);
+            },
             mutating: true);
 
         registry.Add(
@@ -69,8 +76,8 @@ internal static unsafe class ChatTools
             throw new ToolException("command is required");
         if (!command.StartsWith('/'))
             throw new ToolException("command must start with '/'");
-        if (command.Contains('\r') || command.Contains('\n'))
-            throw new ToolException("command must not contain line breaks");
+        if (command.Any(char.IsControl))
+            throw new ToolException("command must not contain control characters");
         if (Encoding.UTF8.GetByteCount(command) > 500)
             throw new ToolException("command exceeds 500 UTF-8 bytes");
 
@@ -124,8 +131,13 @@ internal static unsafe class ChatTools
                 $"unknown channel '{channel}'; expected say/yell/shout/party/alliance/fc/tell/echo"),
         };
 
-        if (prefix.Contains("tell") && target.Length == 0)
-            throw new ToolException("channel 'tell' requires target");
+        if (channel == "tell")
+        {
+            if (target.Length == 0)
+                throw new ToolException("channel 'tell' requires target");
+            if (target.Any(char.IsControl))
+                throw new ToolException("target must not contain control characters");
+        }
 
         var full = prefix + message;
         if (Encoding.UTF8.GetByteCount(full) > 500)
@@ -159,7 +171,6 @@ internal static unsafe class ChatTools
         {
             "unload" => Unload(svc, pluginName),
             "load" => Load(svc, pluginName, filePath),
-            "reload" => Reload(svc, pluginName, filePath),
             "all" => new JObject
             {
                 ["success"] = TrySend(svc, "/xlplugins reload"),
@@ -192,33 +203,61 @@ internal static unsafe class ChatTools
         };
     }
 
-    private static JObject Reload(GameServices svc, string pluginName, string filePath)
+    private static async Task<object?> ReloadAsync(GameServices svc, JObject args, CancellationToken lifetime)
     {
+        var pluginName = args.Value<string?>("pluginName")?.Trim() ?? string.Empty;
+        var filePath = args.Value<string?>("filePath")?.Trim() ?? string.Empty;
         EnsureValidPluginName(pluginName);
         EnsureNotSelf(svc, pluginName, "reload");
         var full = ValidateDllPath(filePath);
+        var loadCommand = $"/xldev load \"{full}\"";
+        if (Encoding.UTF8.GetByteCount(loadCommand) > 500)
+            throw new ToolException("reload load command exceeds 500 UTF-8 bytes");
+        var disableCommand = $"/xlplugins disable {pluginName}";
+        if (Encoding.UTF8.GetByteCount(disableCommand) > 500)
+            throw new ToolException("reload disable command exceeds 500 UTF-8 bytes");
 
-        if (!TrySend(svc, $"/xlplugins disable {pluginName}"))
-            throw new ToolException("failed to send the unload command");
+        await FrameworkWorkflow.Frame(svc.Framework, () =>
+        {
+            EnsureLoggedIn(svc);
+            if (!svc.Config.AllowMutatingTools)
+                throw new ToolException("mutation access is closed");
+            if (!TrySend(svc, disableCommand))
+                throw new ToolException("failed to send the unload command");
+            return true;
+        }, lifetime).ConfigureAwait(false);
 
-        // The disable takes effect asynchronously; give the plugin manager a beat
-        // before the load command goes out. No await here: handlers run on an
-        // unsafe context, so the continuation chain stays fire-and-forget.
-        _ = System.Threading.Tasks.Task.Delay(500).ContinueWith(
-            _ => svc.Framework.RunOnFrameworkThread(() => TrySend(svc, $"/xldev load \"{full}\"")),
-            System.Threading.Tasks.TaskScheduler.Default)
-            .Unwrap()
-            .ContinueWith(
-                t => svc.LogError($"delayed plugin load failed: {t.Exception?.GetBaseException().GetType().Name}: {t.Exception?.GetBaseException().Message}"),
-                System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+        try
+        {
+            await Task.Delay(500, lifetime).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new JObject
+            {
+                ["success"] = false,
+                ["cancelled"] = true,
+                ["action"] = "reload",
+                ["pluginName"] = pluginName,
+                ["filePath"] = full,
+                ["reason"] = "shutdown before reload load command could be dispatched",
+            };
+        }
+
+        var loaded = await FrameworkWorkflow.Frame(svc.Framework, () =>
+        {
+            if (svc.Framework.IsFrameworkUnloading || !svc.Config.AllowMutatingTools || !svc.ClientState.IsLoggedIn)
+                return false;
+            return TrySend(svc, loadCommand);
+        }, lifetime).ConfigureAwait(false);
 
         return new JObject
         {
-            ["success"] = true,
-            ["scheduled"] = true,
+            ["success"] = loaded,
             ["action"] = "reload",
             ["pluginName"] = pluginName,
             ["filePath"] = full,
+            ["reason"] = loaded ? null : "reload load command was skipped or refused after disable",
         };
     }
 
@@ -227,7 +266,7 @@ internal static unsafe class ChatTools
     // ------------------------------------------------------------------
 
     /// <summary>Feeds a line through the chat box exactly as if the user had typed it.</summary>
-    private static bool TrySend(GameServices svc, string message)
+    private static unsafe bool TrySend(GameServices svc, string message)
     {
         var bytes = Encoding.UTF8.GetBytes(message);
         if (bytes.Length > 500) return false;
@@ -257,7 +296,7 @@ internal static unsafe class ChatTools
 
     private static string ValidateDllPath(string filePath)
     {
-        if (string.IsNullOrWhiteSpace(filePath) || filePath.IndexOfAny(new[] { '\r', '\n', '"' }) >= 0)
+        if (string.IsNullOrWhiteSpace(filePath) || filePath.Contains('"') || filePath.Any(char.IsControl))
             throw new ToolException("filePath is invalid");
         if (!System.IO.Path.IsPathRooted(filePath))
             throw new ToolException("filePath must be an absolute path");

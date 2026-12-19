@@ -59,12 +59,20 @@ internal static unsafe class AddonSemanticActions
 
     internal static void DispatchRepair(nint unit, nint node, AtkEventType type, uint parameter)
     {
+        var vtblPtr = MemoryProbe.TryReadStruct<ulong>((ulong)unit, out _);
+        if (!vtblPtr.HasValue || vtblPtr.Value == 0)
+            throw new ToolException("repair addon vtable is unreadable");
+        var vtbl = MemoryProbe.TryReadStruct<AtkEventListener.AtkEventListenerVirtualTable>(vtblPtr.Value, out _);
+        if (!vtbl.HasValue || vtbl.Value.ReceiveEvent is null ||
+            MemoryProbe.Query((ulong)(nint)vtbl.Value.ReceiveEvent)?.Executable != true)
+            throw new ToolException("repair addon ReceiveEvent entry point is unavailable");
+
         byte* ev = stackalloc byte[0x40]; byte* data = stackalloc byte[0x40];
         new Span<byte>(ev, 0x40).Clear(); new Span<byte>(data, 0x40).Clear();
         *(AtkResNode**)ev = (AtkResNode*)node;
         *(AtkEventTarget**)(ev+8) = (AtkEventTarget*)node;
         *(AtkEventListener**)(ev+16) = (AtkEventListener*)unit;
-        ((AtkUnitBase*)unit)->ReceiveEvent(type, (int)parameter, (AtkEvent*)ev, (AtkEventData*)data);
+        vtbl.Value.ReceiveEvent((AtkEventListener*)unit, type, (int)parameter, (AtkEvent*)ev, (AtkEventData*)data);
     }
 
     internal static void DispatchRetainer(nint unit, uint index)

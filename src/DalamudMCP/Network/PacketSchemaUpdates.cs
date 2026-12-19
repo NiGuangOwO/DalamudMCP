@@ -257,6 +257,7 @@ internal sealed class PacketSchemaUpdates : IDisposable
     public void Dispose()
     {
         lock (sync) { if (disposed) return; disposed = true; }
-        lifetime.Cancel(); client.Dispose();
+        try { lifetime.Cancel(); } catch { }
+        client.Dispose();
     }
 }

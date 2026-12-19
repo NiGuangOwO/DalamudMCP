@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.Inventory;
 using DalamudMCP.Mcp;
@@ -37,6 +38,8 @@ internal static class GearsetTools
     private const int EquipConfirmMs = 3000;
 
     private const int EquipPollMs = 50;
+
+    private static readonly SemaphoreSlim EquipLock = new(1, 1);
 
     public static void Register(ToolRegistry registry, GameServices svc)
     {
@@ -142,9 +145,6 @@ internal static class GearsetTools
     /// </summary>
     private static async Task<object?> Equip(GameServices svc, JObject args)
     {
-        EnsureLoggedIn(svc);
-        var jobs = svc.Sheet<ClassJob>();
-
         var requestedId = ReadInt(args, "gearsetId");
         var requestedName = ReadString(args, "name");
         if (requestedId is null && requestedName is null)
@@ -152,67 +152,86 @@ internal static class GearsetTools
         if (requestedId is { } idToValidate && (idToValidate < 0 || idToValidate >= GearsetCapacity))
             throw new ToolException($"gearsetId must be 0..{GearsetCapacity - 1}; call get_gearsets for the existing ids");
 
-        // The native validate-and-equip call must run on the framework thread, and its unsafety
-        // cannot reach this method: an await may not sit in an unsafe context.
-        var plan = await svc.Framework.RunOnFrameworkThread(() => PrepareEquip(svc, requestedId, requestedName));
-
-        if (plan.EquipResultCode != 0)
+        if (!await EquipLock.WaitAsync(0).ConfigureAwait(false))
+            throw new ToolException("another gearset equip is already in progress; wait for its result");
+        try
         {
-            return new JObject
+            // The native validate-and-equip call must run on the framework thread, and its unsafety
+            // cannot reach this method: an await may not sit in an unsafe context.
+            var (plan, targetJson, beforeJson) = await svc.Framework.RunOnFrameworkThread(() =>
             {
-                ["success"] = false,
-                ["confirmed"] = false,
+                var p = PrepareEquip(svc, requestedId, requestedName);
+                var jobs = svc.Sheet<ClassJob>();
+                return (p, TargetJson(jobs, p.TargetGearsetId, p.TargetName, p.TargetJobId),
+                    StateJson(jobs, p.BeforeGearsetIndex, p.BeforeJobId));
+            });
+
+            if (plan.EquipResultCode != 0)
+            {
+                return new JObject
+                {
+                    ["success"] = false,
+                    ["confirmed"] = false,
+                    ["equipResultCode"] = plan.EquipResultCode,
+                    ["alreadyActive"] = plan.AlreadyActive,
+                    ["waitedMs"] = 0,
+                    ["gearset"] = targetJson,
+                    ["before"] = beforeJson,
+                    ["after"] = beforeJson.DeepClone(),
+                    ["reason"] = $"the client refused the switch (EquipGearset returned {plan.EquipResultCode}, where 0 means accepted and -1 means refused). " +
+                                 "Gear changes are rejected in combat, in a cutscene, during a duty or zone transition, and when the set's gear is unavailable; nothing changed",
+                };
+            }
+
+            // The client performs the switch on a later frame, so neither the active gearset index nor
+            // the player's job changes inside the EquipGearset call itself.
+            var watch = Stopwatch.StartNew();
+            var afterGearsetIndex = plan.BeforeGearsetIndex;
+            var afterJobId = plan.BeforeJobId;
+            JObject afterJson = (JObject)beforeJson.DeepClone();
+            var confirmed = false;
+            var equipmentMatches = false;
+            while (true)
+            {
+                var (observedGearsetIndex, observedJobId, itemIds, observedJson) = await svc.Framework.RunOnFrameworkThread(() =>
+                {
+                    var state = ReadGearsetState(svc);
+                    var jobs = svc.Sheet<ClassJob>();
+                    return (state.GearsetIndex, state.JobId, state.ItemIds, StateJson(jobs, state.GearsetIndex, state.JobId));
+                });
+                afterGearsetIndex = observedGearsetIndex;
+                afterJobId = observedJobId;
+                afterJson = observedJson;
+
+                equipmentMatches = EquipmentMatches(plan.ItemIds, itemIds);
+                confirmed = observedGearsetIndex == plan.TargetGearsetId &&
+                            observedJobId == plan.TargetJobId && equipmentMatches;
+                if (confirmed || watch.ElapsedMilliseconds >= EquipConfirmMs) break;
+                await Task.Delay(EquipPollMs).ConfigureAwait(false);
+            }
+
+            var result = new JObject
+            {
+                ["success"] = confirmed,
+                ["confirmed"] = confirmed,
+                ["equipmentMatches"] = equipmentMatches,
                 ["equipResultCode"] = plan.EquipResultCode,
                 ["alreadyActive"] = plan.AlreadyActive,
-                ["waitedMs"] = 0,
-                ["gearset"] = TargetJson(jobs, plan.TargetGearsetId, plan.TargetName, plan.TargetJobId),
-                ["before"] = StateJson(jobs, plan.BeforeGearsetIndex, plan.BeforeJobId),
-                ["after"] = StateJson(jobs, plan.BeforeGearsetIndex, plan.BeforeJobId),
-                ["reason"] = $"the client refused the switch (EquipGearset returned {plan.EquipResultCode}, where 0 means accepted and -1 means refused). " +
-                             "Gear changes are rejected in combat, in a cutscene, during a duty or zone transition, and when the set's gear is unavailable; nothing changed",
+                ["waitedMs"] = watch.ElapsedMilliseconds,
+                ["gearset"] = targetJson,
+                ["before"] = beforeJson,
+                ["after"] = afterJson,
             };
+            if (!confirmed)
+            {
+                result["reason"] = $"the client accepted the equip (EquipGearset returned 0) but the switch to gearset {plan.TargetGearsetId} was not observed within " +
+                                   $"{EquipConfirmMs}ms with matching item IDs. 'after' is the last observed state. Call get_gearsets to re-check: the client can accept a " +
+                                   "request and then drop it while in combat, in a cutscene, or during a duty or zone transition";
+            }
+
+            return result;
         }
-
-        // The client performs the switch on a later frame, so neither the active gearset index nor
-        // the player's job changes inside the EquipGearset call itself.
-        var watch = Stopwatch.StartNew();
-        var afterGearsetIndex = plan.BeforeGearsetIndex;
-        var afterJobId = plan.BeforeJobId;
-        var confirmed = false;
-        var equipmentMatches = false;
-        while (true)
-        {
-            var (observedGearsetIndex, observedJobId, itemIds) = await svc.Framework.RunOnFrameworkThread(() => ReadGearsetState(svc));
-            afterGearsetIndex = observedGearsetIndex;
-            afterJobId = observedJobId;
-
-            equipmentMatches = EquipmentMatches(plan.ItemIds, itemIds);
-            confirmed = observedGearsetIndex == plan.TargetGearsetId &&
-                        observedJobId == plan.TargetJobId && equipmentMatches;
-            if (confirmed || watch.ElapsedMilliseconds >= EquipConfirmMs) break;
-            await Task.Delay(EquipPollMs).ConfigureAwait(false);
-        }
-
-        var result = new JObject
-        {
-            ["success"] = confirmed,
-            ["confirmed"] = confirmed,
-            ["equipmentMatches"] = equipmentMatches,
-            ["equipResultCode"] = plan.EquipResultCode,
-            ["alreadyActive"] = plan.AlreadyActive,
-            ["waitedMs"] = watch.ElapsedMilliseconds,
-            ["gearset"] = TargetJson(jobs, plan.TargetGearsetId, plan.TargetName, plan.TargetJobId),
-            ["before"] = StateJson(jobs, plan.BeforeGearsetIndex, plan.BeforeJobId),
-            ["after"] = StateJson(jobs, afterGearsetIndex, afterJobId),
-        };
-        if (!confirmed)
-        {
-            result["reason"] = $"the client accepted the equip (EquipGearset returned 0) but the switch to gearset {plan.TargetGearsetId} was not observed within " +
-                               $"{EquipConfirmMs}ms with matching item IDs. 'after' is the last observed state. Call get_gearsets to re-check: the client can accept a " +
-                               "request and then drop it while in combat, in a cutscene, or during a duty or zone transition";
-        }
-
-        return result;
+        finally { EquipLock.Release(); }
     }
 
     /// <summary>

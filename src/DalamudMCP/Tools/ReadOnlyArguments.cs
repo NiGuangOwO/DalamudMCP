@@ -9,7 +9,7 @@ internal static class ReadOnlyArguments
 {
     internal static uint UInt(JObject args, string key, bool required = true)
     {
-        if (args[key] == null && !required) return 0;
+        if ((args[key] is null || args[key]!.Type == JTokenType.Null) && !required) return 0;
         if (args[key]?.Type != JTokenType.Integer || !uint.TryParse(args[key]!.ToString(), out var value) || value == 0)
             throw new ToolException(key + " must be a positive uint32 JSON integer");
         return value;
@@ -28,7 +28,7 @@ internal static class ReadOnlyArguments
 
     internal static bool Boolean(JObject args, string key, bool fallback)
     {
-        if (args[key] == null) return fallback;
+        if (args[key] is null || args[key]!.Type == JTokenType.Null) return fallback;
         if (args[key]!.Type != JTokenType.Boolean) throw new ToolException(key + " must be a JSON boolean");
         return args.Value<bool>(key);
     }

@@ -81,7 +81,16 @@ internal static partial class DevPluginTools
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
             !Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase))
             throw new ToolException("filePath must be an absolute DLL path");
-        return Path.GetFullPath(path);
+        // Reject UNC and Win32 device paths so read-only tools cannot trigger outbound SMB/NTLM auth.
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+            throw new ToolException("filePath must be a local drive path (UNC and device paths are refused)");
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        { throw new ToolException($"filePath is invalid: {ex.Message}"); }
+        if (full.Length < 3 || !char.IsAsciiLetter(full[0]) || full[1] != ':' || (full[2] != '\\' && full[2] != '/'))
+            throw new ToolException("filePath must be a local drive path");
+        return full;
     }
 
     internal static DevPluginSnapshot Snapshot(object manager, string path)
@@ -113,7 +122,23 @@ internal static partial class DevPluginTools
     private static object Inspect(GameServices svc, JObject args)
     {
         var path = DllPath(args);
-        return Snapshot(Manager(), path).ToJson(path, DevBuildIdentity.Read(path));
+        var snapshot = Snapshot(Manager(), path);
+        try
+        {
+            return snapshot.ToJson(path, DevBuildIdentity.Read(path));
+        }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return new JObject
+            {
+                ["filePath"] = path, ["registered"] = snapshot.Instance is not null,
+                ["internalName"] = snapshot.InternalName, ["isDev"] = snapshot.IsDev,
+                ["isLoaded"] = snapshot.IsLoaded, ["autoReload"] = snapshot.AutoReload,
+                ["state"] = snapshot.State, ["fileBuildMvid"] = null,
+                ["loadedBuildMvid"] = snapshot.LoadedMvid?.ToString(),
+                ["buildMatches"] = false, ["fileReadError"] = ex.Message,
+            };
+        }
     }
 
     private static async Task<object?> Wait(GameServices svc, JObject args)
@@ -228,50 +253,67 @@ internal static partial class DevPluginTools
         if (manifest.Value<int?>("DalamudApiLevel") != api) throw new ToolException("plugin manifest API does not match this Dalamud");
 
         if (!Gate.Wait(0)) throw new ToolException("another developer lifecycle operation is active");
+        var releaseInBackground = false;
+        using var deadline = new CancellationTokenSource(waitMs);
+        var token = deadline.Token;
         try
         {
-            var manager = await svc.Framework.RunOnFrameworkThread(getManager ?? Manager);
-            await svc.Framework.RunOnFrameworkThread(() => CheckLoadConflicts(manager, path, name));
-            var initial = await svc.Framework.RunOnFrameworkThread(() => Snapshot(manager, path));
+            var manager = await svc.Framework.RunOnFrameworkThread(getManager ?? Manager).WaitAsync(token);
+            await svc.Framework.RunOnFrameworkThread(() => CheckLoadConflicts(manager, path, name)).WaitAsync(token);
+            var initial = await svc.Framework.RunOnFrameworkThread(() => Snapshot(manager, path)).WaitAsync(token);
             if (initial.Instance is not null && !string.Equals(initial.InternalName, name, StringComparison.OrdinalIgnoreCase))
                 throw new ToolException("registered plugin internal name does not match the sibling manifest");
             var requestedAutoReload = args.Value<bool?>("autoReload");
             if (initial.Instance is not null && initial.AutoReload is true && requestedAutoReload is not false &&
                 (initial.IsLoaded || initial.State is "Loading" or "Unloading"))
                 return await Verify();
-            var config = getConfiguration?.Invoke() ?? Service(assembly, "Dalamud.Configuration.Internal.DalamudConfiguration");
-            var scan = Method(manager, "ScanDevPluginsAsync", 0);
-            var save = Method(config, "QueueSave", 0);
-            var locations = Property(config, "DevPluginLoadLocations") as IList
-                ?? throw new ToolException("unsupported Dalamud developer-location collection");
-            var locationType = assembly.GetType("Dalamud.Configuration.DevPluginLocationSettings")
-                ?? throw new ToolException("unsupported Dalamud developer-location settings");
+            var (config, scan, save, locations, locationType, pathProp, enabledProp) = await svc.Framework.RunOnFrameworkThread(() =>
+            {
+                var cfg = getConfiguration?.Invoke() ?? Service(assembly, "Dalamud.Configuration.Internal.DalamudConfiguration");
+                var scanMethod = Method(manager, "ScanDevPluginsAsync", 0);
+                if (!typeof(Task).IsAssignableFrom(scanMethod.ReturnType))
+                    throw new ToolException("unsupported Dalamud ScanDevPluginsAsync return type");
+                var saveMethod = Method(cfg, "QueueSave", 0);
+                var locs = Property(cfg, "DevPluginLoadLocations") as IList
+                    ?? throw new ToolException("unsupported Dalamud developer-location collection");
+                var locType = assembly.GetType("Dalamud.Configuration.DevPluginLocationSettings")
+                    ?? throw new ToolException("unsupported Dalamud developer-location settings");
+                var pProp = locType.GetProperty("Path", All) ?? throw new ToolException("unsupported developer location Path property");
+                var eProp = locType.GetProperty("IsEnabled", All) ?? throw new ToolException("unsupported developer location IsEnabled property");
+                return (cfg, scanMethod, saveMethod, locs, locType, pProp, eProp);
+            }).WaitAsync(token);
             await svc.Framework.RunOnFrameworkThread(() =>
             {
                 if (!svc.Config.AllowMutatingTools) throw new ToolException("mutating tools disabled");
                 CheckLoadConflicts(manager, path, name);
-                var location = locations.Cast<object>().FirstOrDefault(p => string.Equals(Property(p, "Path") as string, path, StringComparison.OrdinalIgnoreCase));
+                var location = locations.Cast<object>().FirstOrDefault(p => SamePath(pathProp.GetValue(p) as string, path));
                 if (location == null)
                 {
                     location = Activator.CreateInstance(locationType)!;
-                    locationType.GetProperty("Path")!.SetValue(location, path);
+                    pathProp.SetValue(location, path);
                     locations.Add(location);
                 }
-                locationType.GetProperty("IsEnabled")!.SetValue(location, true);
+                enabledProp.SetValue(location, true);
                 save.Invoke(config, null);
-            });
+            }).WaitAsync(token);
             var scanTask = await svc.Framework.RunOnFrameworkThread<Task>(() =>
             {
                 MutationGuard(svc);
                 CheckLoadConflicts(manager, path, name);
                 return (Task)(scan.Invoke(manager, null) ?? throw new ToolException("scan returned no task"));
-            });
-            await scanTask;
+            }).WaitAsync(token);
+            try { await scanTask.WaitAsync(token); }
+            catch (TimeoutException)
+            {
+                releaseInBackground = true;
+                _ = ReleaseWhenFinished(scanTask);
+                throw new ToolException("developer plugin scan timed out; wait for it to finish before retrying");
+            }
             var plugin = (await svc.Framework.RunOnFrameworkThread(() =>
             {
                 CheckLoadConflicts(manager, path, name);
                 return Snapshot(manager, path);
-            })).Instance
+            }).WaitAsync(token)).Instance
                 ?? throw new ToolException("plugin was not registered after the developer scan; check Dalamud logs");
             if (Property(plugin, "IsDev") is not true) throw new ToolException("refusing to control a non-development plugin");
             var autoReload = plugin.GetType().GetProperty("AutomaticReload", All)
@@ -284,7 +326,7 @@ internal static partial class DevPluginTools
                     CheckLoadConflicts(manager, path, name);
                     autoReload.SetValue(plugin, requestedAutoReload ?? true);
                     save.Invoke(config, null);
-                });
+                }).WaitAsync(token);
             }
             // A watcher may already be unloading/loading this instance. Starting a
             // second LoadAsync would race its lifecycle lock; await that build below.
@@ -295,9 +337,17 @@ internal static partial class DevPluginTools
                 var lifecycleState = Property(plugin, "State")?.ToString();
                 if (Property(plugin, "IsLoaded") is true || lifecycleState is "Loading" or "Unloading") return Task.CompletedTask;
                 var load = Method(plugin, "LoadAsync", 3);
+                if (!typeof(Task).IsAssignableFrom(load.ReturnType))
+                    throw new ToolException("unsupported Dalamud LoadAsync return type");
                 return (Task)load.Invoke(plugin, new object[] { PluginLoadReason.Installer, false, CancellationToken.None })!;
-            });
-            await loadTask;
+            }).WaitAsync(token);
+            try { await loadTask.WaitAsync(token); }
+            catch (TimeoutException)
+            {
+                releaseInBackground = true;
+                _ = ReleaseWhenFinished(loadTask);
+                throw new ToolException("developer plugin load timed out; inspect state before retrying");
+            }
             return await Verify();
 
             async Task<object?> Verify()
@@ -311,17 +361,28 @@ internal static partial class DevPluginTools
                     () => { if (!svc.Config.AllowMutatingTools) throw new ToolException("mutating tools disabled while waiting for plugin build"); });
                 if (!result.Value<bool>("buildVerified"))
                     throw new ToolException($"matching plugin build did not become ready: {result.ToString(Newtonsoft.Json.Formatting.None)}; check auto-reload and Dalamud logs");
-                await EnableDevelopmentProfile(svc, manager, path, name, expectedBuild, getProfiles);
+                await EnableDevelopmentProfile(svc, manager, path, name, expectedBuild, getProfiles, token);
                 result["enabledInProfile"] = true;
                 return result;
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new ToolException("developer plugin load timed out; inspect state before retrying");
+        }
         catch (TargetInvocationException ex) { throw new ToolException($"developer plugin operation failed: {ex.InnerException?.Message ?? ex.Message}"); }
-        finally { Gate.Release(); }
+        finally { if (!releaseInBackground) Gate.Release(); }
+
+        static async Task ReleaseWhenFinished(Task task)
+        {
+            try { await task.ConfigureAwait(false); }
+            catch (Exception) { /* Observe late faults; caller already received timeout. */ }
+            finally { Gate.Release(); }
+        }
     }
 
     private static async Task EnableDevelopmentProfile(GameServices svc, object manager, string path, string name,
-        Guid expectedBuild, Func<object>? getProfiles)
+        Guid expectedBuild, Func<object>? getProfiles, CancellationToken token)
     {
         object? instance = null;
         Guid id = default;
@@ -353,14 +414,14 @@ internal static partial class DevPluginTools
                 throw new ToolException("unsupported Dalamud profile update contract");
             // Save the preference for this identity without applying all profiles to other plugins.
             return (Task)add.Invoke(profile, new object[] { id, name, true, false })!;
-        });
-        await save;
+        }).WaitAsync(token);
+        await save.WaitAsync(token);
         await svc.Framework.RunOnFrameworkThread(() =>
         {
             if (!ReferenceEquals(VerifiedTarget(), instance) || !ProfileItems(profiles, "Profiles").Contains(profile) ||
                 SavedPreference(profile) is not true)
                 throw new ToolException("developer profile enable did not verify; inspect the loaded plugin and its profile");
-        });
+        }).WaitAsync(token);
 
         object VerifiedTarget()
         {

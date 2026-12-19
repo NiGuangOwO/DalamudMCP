@@ -64,10 +64,10 @@ internal static unsafe class MapTools
         if (!copied.HasValue) return new JObject { ["available"] = false, ["reason"] = "map agent unreadable" };
         var map = copied.Value;
         var markers = map.MapMarkers;
-        var count = (int)map.MapMarkerCount;
-        var invalid = count > markers.Length;
+        var count = map.MapMarkerCount;
+        var invalid = count > (uint)markers.Length;
         var entries = new JArray();
-        var end = invalid ? offset : Math.Min(count, offset + max);
+        var end = invalid ? offset : Math.Min((int)count, offset + max);
         for (var i = offset; i < end; i++)
         {
             var marker = markers[i];
@@ -89,8 +89,8 @@ internal static unsafe class MapTools
             ["title"] = LabelAt((nint)(byte*)map.MapTitleString.StringPtr),
             ["coordinateSpace"] = "native MapMarkerBase.X/Y (not world coordinates)",
             ["markerOffset"] = offset, ["totalStaticMarkers"] = count, ["count"] = entries.Count,
-            ["nextMarkerOffset"] = !invalid && end < count ? end : null,
-            ["truncated"] = !invalid && end < count, ["scanIncomplete"] = invalid,
+            ["nextMarkerOffset"] = !invalid && end < (int)count ? end : null,
+            ["truncated"] = !invalid && end < (int)count, ["scanIncomplete"] = invalid,
             ["reason"] = invalid ? "static marker count exceeds installed SDK capacity" : null,
             ["markers"] = entries };
     }

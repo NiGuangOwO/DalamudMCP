@@ -85,10 +85,20 @@ internal static unsafe class DropdownTools
         if (args["componentId"] != null) throw new ToolException("use componentPath, not componentId");
         var path = AddonProbeTools.ReadComponentPath(args);
         var name = args.Value<string>("addon")!;
-        var unit = UiTools.ResolveAddon(name, null);
+        uint? expectedId = null;
+        if (args["expectedAddonId"] is { Type: not JTokenType.Null } idTok)
+        {
+            if (idTok.Type != JTokenType.Integer || !uint.TryParse(idTok.ToString(), out var expected))
+                throw new ToolException("expectedAddonId is invalid");
+            expectedId = expected;
+        }
+        var unit = UiTools.ResolveObservedAddon(new JObject
+        {
+            ["addon"] = name,
+            ["addonId"] = expectedId.HasValue ? new JValue(expectedId.Value) : null,
+        });
         var copy = MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)unit, out _);
-        if (!copy.HasValue || !copy.Value.IsVisible || !copy.Value.IsReady || unit->NameString != name) throw new ToolException("exact addon is hidden, unreadable or not ready");
-        if (args["expectedAddonId"] != null && (args["expectedAddonId"]!.Type != JTokenType.Integer || !uint.TryParse(args["expectedAddonId"]!.ToString(), out var expected) || expected != copy.Value.Id)) throw new ToolException("expectedAddonId no longer matches or is invalid");
+        if (!copy.HasValue) throw new ToolException("exact addon is unreadable");
         if (UiTools.ScopeVisibility(unit, path) != true) throw new ToolException("dropdown scope is hidden or unknown");
         var node = AddonProbeTools.FindNode(unit, id, componentPath: path);
         if (NativeUiVisibility.Read((nint)node) != true) throw new ToolException("dropdown is hidden or has unknown visibility");

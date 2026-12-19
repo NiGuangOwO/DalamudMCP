@@ -105,16 +105,23 @@ internal sealed class OpcodeCatalog : IDisposable
                 var temporary = cachePath + ".tmp-" + Guid.NewGuid().ToString("N");
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
+                    var dir = Path.GetDirectoryName(cachePath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     await File.WriteAllBytesAsync(temporary, data, timeout.Token).ConfigureAwait(false);
                     lock (sync)
                     {
                         if (disposed || !allowed()) throw new ToolException("Opcode refresh cancelled before cache publication");
-                        File.Move(temporary, cachePath, overwrite: true);
-                        current = next; lastError = null; cacheError = null;
+                    }
+                    File.Move(temporary, cachePath, overwrite: true);
+                    lock (sync)
+                    {
+                        if (!disposed && allowed()) { current = next; lastError = null; cacheError = null; }
                     }
                 }
-                finally { if (File.Exists(temporary)) File.Delete(temporary); }
+                finally
+                {
+                    try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+                }
             }
             else lock (sync)
             {
@@ -153,6 +160,7 @@ internal sealed class OpcodeCatalog : IDisposable
     public void Dispose()
     {
         lock (sync) { if (disposed) return; disposed = true; }
-        lifetime.Cancel(); client.Dispose();
+        try { lifetime.Cancel(); } catch { }
+        client.Dispose();
     }
 }

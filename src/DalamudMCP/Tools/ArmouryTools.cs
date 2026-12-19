@@ -78,6 +78,11 @@ internal sealed class ArmouryTools
     private JObject Inspect()
     {
         EnsureLoggedIn();
+        if (pending is not null && pendingCharacter != svc.PlayerState.ContentId)
+        {
+            pending = null;
+            targetBefore = null;
+        }
         var containers = Capture(out var unavailable);
         var categories = new JArray();
         foreach (var type in ArmouryTransfer.Armoury)
@@ -134,7 +139,7 @@ internal sealed class ArmouryTools
                                 if (!InventoryUiTools.IsOpen()) InventoryUiTools.Set(true);
                                 menuOpened = ArmouryContextMenu.Open(pending!.Item);
                             }
-                            else if (ArmouryContextMenu.IsVisible())
+                            else if (ArmouryContextMenu.IsReady())
                             {
                                 var label = svc.Sheet<Addon>().GetRow(1387).Text.ExtractText();
                                 ArmouryContextMenu.Activate(pending!.Item, label, () =>
@@ -185,7 +190,7 @@ internal sealed class ArmouryTools
         EnsureReady();
         if (pending is not null)
         {
-            if (pendingCharacter != svc.PlayerState.ContentId) pending = null;
+            if (pendingCharacter != svc.PlayerState.ContentId) { pending = null; targetBefore = null; }
             else if (!ObservePending()) throw new ToolException("previous move is unconfirmed; inspect inventory before further moves");
         }
         var containers = Capture(out _);

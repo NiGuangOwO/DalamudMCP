@@ -42,6 +42,8 @@ public sealed class McpServer : IDisposable
     private readonly Action<string> log;
     private readonly MiniHttpServer http;
 
+    private static readonly TimeSpan SseKeepAliveInterval = TimeSpan.FromSeconds(20);
+    private const int MaxSessions = 64;
     private readonly Dictionary<string, Session> sessions = new(StringComparer.Ordinal);
     private readonly object sessionLock = new();
     private readonly CancellationTokenSource cts = new();
@@ -102,7 +104,11 @@ public sealed class McpServer : IDisposable
         lock (sessionLock)
         {
             notificationsEnabled = false;
-            foreach (var session in sessions.Values) session.Stream.Writer.TryComplete();
+            foreach (var session in sessions.Values)
+            {
+                session.CancelSse();
+                session.Stream.Writer.TryComplete();
+            }
             sessions.Clear();
         }
         registry.CatalogChanged -= OnCatalogChanged;
@@ -138,7 +144,46 @@ public sealed class McpServer : IDisposable
         public DateTime LastSeen { get; set; } = DateTime.UtcNow;
 
         /// <summary>Queue of messages destined for a standalone GET SSE stream.</summary>
-        public Channel<SessionMessage> Stream { get; } = Channel.CreateUnbounded<SessionMessage>();
+        public Channel<SessionMessage> Stream { get; } = Channel.CreateBounded<SessionMessage>(
+            new BoundedChannelOptions(256)
+            {
+                SingleReader = false,
+                FullMode = BoundedChannelFullMode.DropOldest,
+            });
+
+        private CancellationTokenSource? activeSse;
+
+        public CancellationToken BeginSse(CancellationToken serverToken)
+        {
+            var next = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
+            var previous = Interlocked.Exchange(ref activeSse, next);
+            if (previous is not null)
+            {
+                try { previous.Cancel(); } catch { }
+                try { previous.Dispose(); } catch { }
+            }
+            return next.Token;
+        }
+
+        public void EndSse(CancellationToken token)
+        {
+            var current = Volatile.Read(ref activeSse);
+            if (current is not null && current.Token == token &&
+                ReferenceEquals(Interlocked.CompareExchange(ref activeSse, null, current), current))
+            {
+                try { current.Dispose(); } catch { }
+            }
+        }
+
+        public void CancelSse()
+        {
+            var previous = Interlocked.Exchange(ref activeSse, null);
+            if (previous is not null)
+            {
+                try { previous.Cancel(); } catch { }
+                try { previous.Dispose(); } catch { }
+            }
+        }
     }
 
     /// <summary>
@@ -161,9 +206,25 @@ public sealed class McpServer : IDisposable
 
         try
         {
+            if (!IsLoopbackHost(ctx.Header("Host")))
+            {
+                await ctx.WriteJsonAsync(
+                    Json.Serialize(new { error = "host_not_allowed", message = "Host header must be a loopback address" }),
+                    403, "Forbidden").ConfigureAwait(false);
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ctx.Header("Origin")))
+            {
+                await ctx.WriteJsonAsync(
+                    Json.Serialize(new { error = "origin_not_allowed", message = "cross-origin browser requests are rejected" }),
+                    403, "Forbidden").ConfigureAwait(false);
+                return true;
+            }
+
             if (method == "OPTIONS")
             {
-                await ctx.WriteEmptyAsync(204, "No Content").ConfigureAwait(false);
+                await ctx.WriteEmptyAsync(405, "Method Not Allowed").ConfigureAwait(false);
                 return true;
             }
 
@@ -239,6 +300,36 @@ public sealed class McpServer : IDisposable
         }
     }
 
+    private static bool IsLoopbackHost(string hostHeader)
+    {
+        if (string.IsNullOrWhiteSpace(hostHeader)) return true;
+        var host = hostHeader.Trim();
+        if (host.StartsWith('['))
+        {
+            var close = host.IndexOf(']');
+            if (close < 0) return false;
+            var addr = host[1..close];
+            if (close + 1 < host.Length && host[close + 1] != ':') return false;
+            if (close + 1 < host.Length && !int.TryParse(host[(close + 2)..], out _)) return false;
+            return string.Equals(addr, "::1", StringComparison.Ordinal);
+        }
+        var colon = host.LastIndexOf(':');
+        if (colon >= 0)
+        {
+            if (!int.TryParse(host[(colon + 1)..], out _)) return false;
+            host = host[..colon];
+        }
+        return host.Equals("127.0.0.1", StringComparison.Ordinal) ||
+               host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool FixedEquals(string a, string b)
+    {
+        var ba = Encoding.UTF8.GetBytes(a);
+        var bb = Encoding.UTF8.GetBytes(b);
+        return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(ba, bb);
+    }
+
     private bool Authorize(HttpContext ctx)
     {
         var expected = TokenProvider();
@@ -246,10 +337,10 @@ public sealed class McpServer : IDisposable
 
         var header = ctx.Header("Authorization");
         if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-            return string.Equals(header[7..].Trim(), expected, StringComparison.Ordinal);
+            return FixedEquals(header[7..].Trim(), expected);
 
         var query = ctx.QueryParam("token");
-        return query is not null && string.Equals(query, expected, StringComparison.Ordinal);
+        return query is not null && FixedEquals(query, expected);
     }
 
     private async Task HandleHealthAsync(HttpContext ctx)
@@ -382,20 +473,39 @@ public sealed class McpServer : IDisposable
         // are the only batchable member in practice), so handle it as one payload.
         if (parsed is JArray batch)
         {
-            var responses = new JArray();
-            foreach (var item in batch.OfType<JObject>())
+            if (batch.Count == 0)
             {
-                var response = await DispatchAsync(item, sessionRef, ctx).ConfigureAwait(false);
-                if (response is not null) responses.Add(response);
-            }
-
-            if (responses.Count == 0)
-            {
-                await ctx.WriteEmptyAsync(202, "Accepted").ConfigureAwait(false);
+                await ctx.WriteJsonAsync(
+                    Json.Error(null, -32600, "Invalid Request: empty batch").ToString(Newtonsoft.Json.Formatting.None),
+                    200, "OK").ConfigureAwait(false);
                 return true;
             }
 
-            await ctx.WriteJsonAsync(responses.ToString(Newtonsoft.Json.Formatting.None)).ConfigureAwait(false);
+            var responses = new JArray();
+            foreach (var item in batch)
+            {
+                if (item is not JObject reqObj)
+                {
+                    responses.Add(Json.Error(null, -32600, "Invalid Request: batch element must be an object"));
+                    continue;
+                }
+                var response = await DispatchAsync(reqObj, sessionRef, ctx).ConfigureAwait(false);
+                if (response is not null) responses.Add(response);
+            }
+
+            var batchHeaders = new List<KeyValuePair<string, string>>();
+            AddSessionHeader(sessionRef.Value, batchHeaders);
+
+            if (responses.Count == 0)
+            {
+                await ctx.WriteResponseAsync(202, "Accepted", "application/json; charset=utf-8",
+                    Array.Empty<byte>(), batchHeaders).ConfigureAwait(false);
+                return true;
+            }
+
+            await ctx.WriteResponseAsync(200, "OK", "application/json; charset=utf-8",
+                Encoding.UTF8.GetBytes(responses.ToString(Newtonsoft.Json.Formatting.None)),
+                batchHeaders).ConfigureAwait(false);
             return true;
         }
 
@@ -405,7 +515,7 @@ public sealed class McpServer : IDisposable
             return true;
         }
 
-        var isCall = request["method"]?.Value<string>() == "tools/call";
+        var isCall = StringField(request, "method") == "tools/call";
 
         // Long-running tool calls may be answered either immediately as JSON or
         // streamed as SSE. Honor the client's Accept preference when it asks for SSE.
@@ -414,7 +524,9 @@ public sealed class McpServer : IDisposable
             // The stream is completed and the socket closed below, so the head must
             // say "close" - otherwise the client pools a connection that is already gone.
             ctx.CloseAfterResponse = true;
-            await ctx.BeginEventStreamAsync().ConfigureAwait(false);
+            var sseHeaders = new List<KeyValuePair<string, string>>();
+            AddSessionHeader(sessionRef.Value, sseHeaders);
+            await ctx.BeginEventStreamAsync(extraHeaders: sseHeaders).ConfigureAwait(false);
             var response = await DispatchAsync(request, sessionRef, ctx).ConfigureAwait(false);
             if (response is not null)
                 await ctx.SendEventAsync("message", response.ToString(Newtonsoft.Json.Formatting.None)).ConfigureAwait(false);
@@ -445,10 +557,15 @@ public sealed class McpServer : IDisposable
     /// <c>initialize</c> may create one, so it is the sole method allowed through
     /// without <c>Mcp-Session-Id</c>.
     /// </summary>
+    private static string? StringField(JObject? obj, string name) =>
+        obj is not null && obj.TryGetValue(name, out var tok) && tok.Type == JTokenType.String
+            ? tok.Value<string>()
+            : null;
+
     private static bool RequiresSession(JToken parsed)
     {
         static bool IsHandshake(JObject o) =>
-            string.Equals(o["method"]?.Value<string>(), "initialize", StringComparison.Ordinal);
+            string.Equals(StringField(o, "method"), "initialize", StringComparison.Ordinal);
 
         return parsed switch
         {
@@ -470,12 +587,20 @@ public sealed class McpServer : IDisposable
     private async Task<bool> StreamableGetAsync(HttpContext ctx)
     {
         var id = ctx.Header("Mcp-Session-Id");
-        var session = string.IsNullOrEmpty(id) ? null : GetSession(id);
-        if (session is null)
+        if (string.IsNullOrEmpty(id))
         {
             await ctx.WriteJsonAsync(
                 Json.Serialize(new { error = "session_required", message = "GET /mcp requires a valid Mcp-Session-Id header" }),
                 400, "Bad Request").ConfigureAwait(false);
+            return true;
+        }
+
+        var session = GetSession(id);
+        if (session is null)
+        {
+            await ctx.WriteJsonAsync(
+                Json.Serialize(new { error = "session_not_found" }),
+                404, "Not Found").ConfigureAwait(false);
             return true;
         }
 
@@ -487,20 +612,18 @@ public sealed class McpServer : IDisposable
         // Returning false below closes the socket once the stream drains, so the
         // response head must not promise keep-alive.
         ctx.CloseAfterResponse = true;
-        await ctx.BeginEventStreamAsync().ConfigureAwait(false);
+        var sseToken = session.BeginSse(cts.Token);
+        await ctx.BeginEventStreamAsync(ct: sseToken).ConfigureAwait(false);
         try
         {
-            await foreach (var message in session.Stream.Reader.ReadAllAsync(cts.Token).ConfigureAwait(false))
-            {
-                if (message.ToolsChanged) lock (sessionLock) session.ToolsChangedPending = false;
-                await ctx.SendEventAsync("message", message.Json, cts.Token).ConfigureAwait(false);
-            }
+            await PumpSessionSseAsync(ctx, session, sseToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) { /* server shutting down */ }
+        catch (OperationCanceledException) { /* server shutting down or superseded by newer GET */ }
         catch (IOException) { /* client disconnected */ }
         catch (ObjectDisposedException) { /* client disconnected */ }
         finally
         {
+            session.EndSse(sseToken);
             // An SSE write has no application-level acknowledgement. If a client reconnects
             // without having fetched the new catalog, retain one invalidation for that session.
             var currentRevision = registry.CatalogRevision;
@@ -511,6 +634,30 @@ public sealed class McpServer : IDisposable
         }
 
         return false;
+    }
+
+    private async Task PumpSessionSseAsync(HttpContext ctx, Session session, CancellationToken ct)
+    {
+        var reader = session.Stream.Reader;
+        while (!ct.IsCancellationRequested)
+        {
+            var waitRead = reader.WaitToReadAsync(ct).AsTask();
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var keepAlive = Task.Delay(SseKeepAliveInterval, delayCts.Token);
+            var done = await Task.WhenAny(waitRead, keepAlive).ConfigureAwait(false);
+            if (!ReferenceEquals(done, waitRead))
+            {
+                await ctx.WriteChunkAsync(Encoding.ASCII.GetBytes(": keepalive\n\n"), ct).ConfigureAwait(false);
+                continue;
+            }
+            delayCts.Cancel();
+            if (!await waitRead.ConfigureAwait(false)) break;
+            while (reader.TryRead(out var message))
+            {
+                if (message.ToolsChanged) lock (sessionLock) session.ToolsChangedPending = false;
+                await ctx.SendEventAsync("message", message.Json, ct).ConfigureAwait(false);
+            }
+        }
     }
 
     // -------------------------------------------------- legacy HTTP+SSE (old)
@@ -576,9 +723,25 @@ public sealed class McpServer : IDisposable
             return true;
         }
 
-        var requests = parsed is JArray arr ? arr.OfType<JObject>().ToList() : new List<JObject> { (JObject)parsed };
+        List<JObject> requests;
+        if (parsed is JArray arr)
+        {
+            requests = arr.OfType<JObject>().ToList();
+        }
+        else if (parsed is JObject obj)
+        {
+            requests = new List<JObject> { obj };
+        }
+        else
+        {
+            await ctx.WriteJsonAsync(
+                Json.Serialize(new { error = "invalid_request", message = "expected a JSON-RPC object or array" }),
+                400, "Bad Request").ConfigureAwait(false);
+            return true;
+        }
 
         // The legacy transport acknowledges the POST immediately; results arrive on /sse.
+        ctx.CloseAfterResponse = true;
         await ctx.WriteEmptyAsync(202, "Accepted").ConfigureAwait(false);
 
         // The session already exists (resolved above), but dispatch expects a ref holder
@@ -589,10 +752,11 @@ public sealed class McpServer : IDisposable
         {
             var response = await DispatchAsync(request, sessionRef, ctx).ConfigureAwait(false);
             if (response is null) continue;
-            await session.Stream.Writer.WriteAsync(new SessionMessage(response.ToString(Newtonsoft.Json.Formatting.None))).ConfigureAwait(false);
+            if (!session.Stream.Writer.TryWrite(new SessionMessage(response.ToString(Newtonsoft.Json.Formatting.None))))
+                break;
         }
 
-        return true;
+        return false;
     }
 
     // ---------------------------------------------------------- JSON-RPC core
@@ -604,7 +768,7 @@ public sealed class McpServer : IDisposable
     private async Task<JObject?> DispatchAsync(JObject request, SessionRef sessionRef, HttpContext ctx)
     {
         var id = request["id"];
-        var method = request["method"]?.Value<string>();
+        var method = StringField(request, "method");
         var isNotification = id is null || id.Type == JTokenType.Null;
 
         if (string.IsNullOrEmpty(method))
@@ -656,7 +820,7 @@ public sealed class McpServer : IDisposable
         var suffix = id is null || id.Type == JTokenType.Null ? " (notification)" : $" id={id}";
 
         var p = request["params"] as JObject;
-        if (method == "tools/call" && p?["name"]?.Value<string>() is { } tool)
+        if (method == "tools/call" && StringField(p, "name") is { } tool)
             suffix += $" tool={tool}";
 
         return method + suffix;
@@ -711,118 +875,7 @@ public sealed class McpServer : IDisposable
                         ["title"] = "DalamudMCP",
                     },
                     ["_meta"] = new JObject { ["dalamud-mcp/localInstanceId"] = LocalInstanceId.ToString("N") },
-                    ["instructions"] =
-                        GuidanceInstructions + "Use DalamudMCP proactively for Dalamud/FFXIV plugin runtime investigation, native addon UI " +
-                        "nodes/callbacks, IPC and in-game validation. If installed, use the dalamud-development skill " +
-                        "for the development workflow. Start with get_client_state and get_local_player; when the client " +
-                        "is unavailable, continue independent source/build work and report the live-validation gap. " +
-                        "Read tool schemas and follow tools/list nextCursor before concluding a capability is absent. " +
-                        "Use get_dalamud_log for runtime diagnostics (get_chat_log is game chat); poll with streamId and nextAfterId as afterId, " +
-                        "check hasMore/historyLost, and remember coverage begins at plugin load and respects Dalamud's logging level. " +
-                        "Discover target-plugin features using list_plugin_commands and open_plugin_ui, then runtime help/UI; " +
-                        "do not read target-plugin local source to find test entry points. Read get_tribal_quest_state for tribal quota/reputation. " +
-                        "For plugin installation discover exact targets with list_plugin_repositories/list_available_plugins; " +
-                        "install_plugin requires repositoryUrl and expectedVersion. Repository/install/uninstall mutations return " +
-                        "operationId: poll get_plugin_operation to terminal before repeating. Refresh failures may leave saved " +
-                        "repository settings; deletionScheduled is deferred cleanup, not filesDeleted. Plugin configuration is preserved. " +
-                        "For local developer plugins use list_dev_plugins and exact filePath, since internal names can repeat. " +
-                        "load_dev_plugin verifies the running build and saves its enabled profile preference, preserving startOnBoot. " +
-                        "set_dev_plugin_settings changes startup/reload/error flags without loading. unload_dev_plugin retains registration/settings; " +
-                        "remove_dev_plugin removes one explicit DLL location and current instance while preserving files/configuration, never folders. " +
-                        "Default-folder files can be rediscovered. These mutations protect the MCP host; lifecycle timeouts do not cancel started tasks. " +
-                        "Before loading a local DLL, discover any same-name online plugin with plugin_list, use disable_repository_plugin with exact internalName/expectedVersion, " +
-                        "poll get_plugin_operation to terminal success with stateVerified=true, and confirm the online instance unloaded before load_dev_plugin. Preserve its installation/configuration. " +
-                        "Use search_item_holdings for bags, equipment, armoury, saddlebags and visited retainers; read coverage/source/complete " +
-                        "because unloaded or unvisited storage is unknown and session snapshots may be stale. " +
-                        "Use get_armoury_inventory for live armoury capacity. move_inventory_item_to_armoury requires an observed physical source slot " +
-                        "and quality-encoded expectedItemId; live moves use the native inventory context menu. Dry-run first, submit one item and require confirmed readback before the next. " +
-                        "Mutating tools are hidden/refused when AllowMutatingTools is off; follow the user's scope and " +
-                        "input restrictions. Use list_local_clients to verify same-user game processes and their characters. " +
-                        "For an authorized group movement, dry-run move_local_clients_and_wait with exact listener and character IDs, " +
-                        "then require the recorded arrival of every participant. Do not replay a move with an ambiguous result. " +
-                        "Tool catalogs support notifications/tools/list_changed; clients must invalidate " +
-                        "cached catalogs and refresh every tools/list page. HTTP clients need the GET /mcp SSE channel; " +
-                        "stdio notification delivery requires an updated bridge. A server notification cannot force client discovery. " +
-                        "Locate entities with get_game_objects/find_game_object and native windows " +
-                        "with list_loaded_addons. Use move_and_wait to verify arrival, preferring mounted flight outdoors. " +
-                        "For an observed NPC and known addon, interact_with_npc combines a short approach, " +
-                        "one interaction and an optional exact menu choice with addon verification. See references/gameplay-workflows.md. " +
-                        "Use click_addon_button_and_wait for an exact labelled native button and an observed UI or destination result. " +
-                        "For a planned opener, execute_action can wait briefly on an exact target and then submit once. " +
-                        "For an ordinary striking dummy, reset_striking_dummy_enmity uses the exact live object and the native reset command without opening UI or changing targets. " +
-                        "Dry-run by default. Require confirmed=true to verify the dummy left the local enemy list. " +
-                        "Use combat_recording_wait with an exact encounter ID; verify game outcome with a pre-run chat cursor and the exact local system messages. " +
-                        "When the question is native UI text, call read_addon_text first; use " +
-                        "get_addon_strings(stringsOnly=true) for the raw AtkValue table and list_addon_elements when " +
-                        "controls or geometry are needed. Use capture for visual pixels and same-frame cached crops, not ordinary native text. " +
-                        "For supported addon business state use read_addon_model; inspect complete, unknown and fieldSources. " +
-                        "list_addon_actions discovers explicit semantic adapters. invoke_addon_action defaults dryRun=true and requires " +
-                        "the observed addon ID and a 15-second single-use snapshot; inspect actual UI after dispatch, never assume completion. " +
-                        "get_party scope=auto includes active cross-realm groups; remote combat data stays unknown without a live local object. " +
-                        "For read-only map queries use convert_map_coordinates, get_map_flags and find_nearest_aetheryte; " +
-                        "unknown height is not a movement destination and planar distance is not a route. " +
-                        "get_character_tethers preserves full 64-bit object IDs; inspect incomplete/unknown/truncated snapshots, not inferred mechanics. " +
-                        "get_item_stat_breakdown distinguishes unmelded templates from exact live slots and reports unsynced base/HQ/materia/caps, " +
-                        "not the active character panel. Missing inputs stay unknown. " +
-                        "Fresh screenshots use Windows Graphics Capture in a separate process and require the game window to be restored. " +
-                        "Independent runtime exploration uses service_list, object_access, ffcs_index/call, mem_read/write/scan and observe/evidence; " +
-                        "discover exact member ids before invocation, respect bounded signatures and remove observers/release handles. " +
-                        "These tools do not use the DalamudCN MCP endpoint. input playback and imgui_* target Dear ImGui plugin UI only. " +
-                        "Operate native game UI only through verified game callbacks, registered native events or supported native UI APIs. " +
-                        "Use a typed adapter or fire_addon_callback with an observed contract, exact addon and dryRun first. " +
-                        "If a native addon action is unsupported, discover its contract and add an adapter. Never substitute virtual keys, " +
-                        "window messages, coordinate clicks, desktop automation, or input simulation through generic runtime tools. " +
-                        "Use dedicated movement/action tools for gameplay. Dispatch is not outcome verification. " +
-                        "Copy nodeId/componentPath to clicks or node snapshots. " +
-                        "Use set_addon_text_input for native TextInput fields " +
-                        "and imgui_text for Dear ImGui; inspect actual text/exactMatch and verify search results separately. " +
-                        "For Dear ImGui layout use imgui_windows to find the window ID, then imgui_window_layout for geometry, " +
-                        "children, scroll and draw command clipping; imgui_metrics summarizes the completed frame by viewport. " +
-                        "Both are read-only and draw commands do not identify widgets or recover text. " +
-                        "ImGui input uses a virtual pointer without moving the OS cursor. Human input preempts jobs. " +
-                        "Read imgui_state.inputScheduler, guard targets with expectedWindow/expectedId, and inspect completed/cancelled. " +
-                        "imgui_cancel_input cancels pending input; raw imgui_key down has a bounded holdMs lease. " +
-                        "Use set_addon_numeric_input for native NumericInput fields; read live limits and actual value. Numeric edits do not confirm the surrounding dialog. " +
-                        "Use get_map_state to distinguish current and selected maps and page static markers; nativeX/nativeY are raw marker coordinates, never movement coordinates. Hidden-map selection is cached. " +
-                        "For native dropdowns use get_addon_dropdown, set_addon_dropdown_open, then re-query settled visible state before select_addon_dropdown_item with exact expectedLabel. Verify actual addon behavior separately. " +
-                        "For observed List/TreeList renderer rows use get_addon_list_row then activate_addon_list_row with exact index/text guards. Renderer node IDs are not row indices. Wait for the business outcome before repeating non-idempotent activation. " +
-                        "Image node snapshots include bounded atlas-part/UV metadata. Part/asset IDs are local, not text; calibrate from current UI and check actual completion instead of guessing scalar state meanings. " +
-                        "For native clicks, exact registered parameter zero is valid; use the observed event type. A legacy fallback for an unregistered type is not a confirmed callback contract. " +
-                        "For large native addons prefer visibleOnly discovery: known-hidden subtrees are pruned, while unknown visibility remains incomplete. Completeness applies to the requested filter, not the entire hidden UI tree. " +
-                        "Native node visible includes ancestors/component scopes; selfVisible is only the local flag and null visibility is unknown. " +
-                        "Inventory open/close uses its dedicated UI module; inspect open/observed and loaded windows, not the persistent agent's activation. " +
-                        "Use open_addon_context_menu for allowed carried-bag DragDrop controls; inspect ContextMenu and get_inventory_context " +
-                        "and match its actual container/slot with get_inventory before menu actions. UI slot order is not physical inventory order. " +
-                        "Use bounded snapshots/sampling for UI investigation. Values are " +
-                        "read live; pointers must be re-resolved after object, addon or process lifetime changes. " +
-                        "For local development plugins, inspect get_dev_plugin_state by exact DLL path first. " +
-                        "When autoReload=true, use read-only wait_for_dev_plugin after building, not load_dev_plugin. " +
-                        "Require buildVerified=true and the matching buildMvid before test commands. " +
-                        "Use load_dev_plugin for registration/loading, repairing the enabled profile preference, or an explicit watcher change; " +
-                        "omitted autoReload preserves existing settings. For the MCP host reconnect after reload " +
-                        "and verify /health.buildMvid. Verify resulting " +
-                        "state after actions: a dispatched command/event does not prove success. If a necessary capability " +
-                        "is missing and MCP development is in scope, add and test a reusable bounded tool before dependent " +
-                        "plugin work. Reproduce native crashes offline before retrying the affected live path. " +
-                        "Combat recording runs in the background by default while the mutation gate permits, independently " +
-                        "of MCP clients/listener. Completed fights are compressed with bounded retention. Use combat_recording_status " +
-                        "to inspect capture/archive failures; read partial-start, truncation and packet-loss metadata. Server effects are " +
-                        "not a complete FFLogs parser or confirmed effective damage/healing. " +
-                        "For zone network diagnostics use network_capture_status, then a bounded network_capture_start. " +
-                        "Capture requires login and mutation access, validates the running SDK's zone transport ABI, and automatically stops. " +
-                        "It pins CN or Global opcode labels from the current world's data center region when recognized. " +
-                        "Read session identity, layout/header size, truncation and loss counters before interpreting bytes. " +
-                        "network_capture_decode uses caller-declared fields; network_packet_schema inspects bundled elpis definitions and " +
-                        "network_capture_parse selects them by captured opcode name/alias/direction with automatic header offsets. " +
-                        "network_packet_schema_check_updates checks fixed upstream metadata on demand without replacing bundled schemas; " +
-                        "by default each plugin load also checks schemas and checks/refreshes opcode JSON once in the background. " +
-                        "Read network_capture_status.startupUpdates; opcode application requires the mutation gate, and listener restarts do not repeat checks. " +
-                        "check per-source failures and distinguish published packages from unpublished reference-directory changes. " +
-                        "Unknown/ambiguous names do not guess, and schema/length matches do not verify client compatibility or protocol semantics. " +
-                        "Opcode names use region/direction-scoped FFXIVOpcodes data. Use network_opcode_lookup to query " +
-                        "and network_opcode_refresh to refresh the fixed source with mutation access. Captures pin mapping provenance; " +
-                        "unknown or ambiguous names stay explicit and table/client version compatibility is not certified. " +
-                        "Send observations do not prove server receipt; this does not cover TCP, lobby or all chat traffic.",
+                    ["instructions"] = GuidanceInstructions + McpInstructions.ServerInstructions,
                 };
 
                 if (session.ProtocolVersion == "2024-11-05") result["sessionId"] = session.Id;
@@ -854,9 +907,17 @@ public sealed class McpServer : IDisposable
             {
                 var snapshot = registry.VisibleSnapshot();
                 var all = snapshot.Tools;
-                var cursor = p?["cursor"]?.Value<string>();
                 var start = 0;
-                if (!string.IsNullOrEmpty(cursor) && int.TryParse(cursor, out var parsedCursor)) start = parsedCursor;
+                if (p is not null && p.TryGetValue("cursor", out var cursorTok) && cursorTok.Type != JTokenType.Null)
+                {
+                    if (cursorTok.Type != JTokenType.String ||
+                        !int.TryParse(cursorTok.Value<string>(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedCursor) ||
+                        parsedCursor < 0)
+                    {
+                        return isNotification ? null : Json.Error(id, -32602, "Invalid params: cursor must be a non-negative integer string");
+                    }
+                    start = parsedCursor;
+                }
 
                 const int pageSize = 100;
                 var page = all.Skip(start).Take(pageSize).ToList();
@@ -912,7 +973,7 @@ public sealed class McpServer : IDisposable
 
     private async Task<JObject> CallToolAsync(JObject? p)
     {
-        var name = p?["name"]?.Value<string>();
+        var name = StringField(p, "name");
         if (string.IsNullOrEmpty(name))
             return Json.ToolError("Missing required parameter: name");
 
@@ -995,6 +1056,7 @@ public sealed class McpServer : IDisposable
             if (!sessions.Remove(id, out removed)) return;
         }
 
+        removed.CancelSse();
         removed.Stream.Writer.TryComplete();
     }
 
@@ -1005,6 +1067,16 @@ public sealed class McpServer : IDisposable
         {
             if (sessions.Remove(id, out var dead))
             {
+                dead.CancelSse();
+                dead.Stream.Writer.TryComplete();
+            }
+        }
+        while (sessions.Count >= MaxSessions)
+        {
+            var oldest = sessions.OrderBy(kv => kv.Value.LastSeen).First().Key;
+            if (sessions.Remove(oldest, out var dead))
+            {
+                dead.CancelSse();
                 dead.Stream.Writer.TryComplete();
             }
         }
@@ -1019,6 +1091,7 @@ public sealed class McpServer : IDisposable
         {
             foreach (var s in sessions.Values)
             {
+                s.CancelSse();
                 s.Stream.Writer.TryComplete();
             }
 

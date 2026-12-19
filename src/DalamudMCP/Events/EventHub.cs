@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace DalamudMCP.Events;
 
@@ -9,21 +10,34 @@ namespace DalamudMCP.Events;
 /// </summary>
 public sealed class EventHub : IDisposable
 {
+    private volatile EventCollector? collector;
+    private CancellationTokenSource stopCts = new();
+
     public EventBuffer Buffer { get; } = new();
 
-    public EventCollector? Collector { get; private set; }
+    public EventCollector? Collector => collector;
+
+    public CancellationToken StopToken => stopCts.Token;
 
     public void Start(GameServices svc, EventCollectionConfig config)
     {
         Stop();
-        Collector = new EventCollector(svc, Buffer, config);
+        var old = stopCts;
+        stopCts = new CancellationTokenSource();
+        try { old.Dispose(); } catch { }
+        collector = new EventCollector(svc, Buffer, config);
     }
 
     public void Stop()
     {
-        Collector?.Dispose();
-        Collector = null;
+        try { stopCts.Cancel(); } catch { }
+        collector?.Dispose();
+        collector = null;
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        try { stopCts.Dispose(); } catch { }
+    }
 }

@@ -43,6 +43,8 @@ internal sealed class NavmeshBridge
     /// fact. Nothing depends on it: if vnavmesh does not expose it the field is simply omitted.
     /// </summary>
     private const string IsRunningIpcName = "vnavmesh.Path.IsRunning";
+    private const string PathfindInProgressIpcName = "vnavmesh.SimpleMove.PathfindInProgress";
+    private const string PathfindCancelAllIpcName = "vnavmesh.Nav.PathfindCancelAll";
 
     private static readonly string[] VnavStopCandidateNames =
     {
@@ -77,6 +79,8 @@ internal sealed class NavmeshBridge
     private readonly ICallGateSubscriber<NumericsVector3, bool, float, NumericsVector3?>? pointOnFloor;
     private readonly ICallGateSubscriber<NumericsVector3, bool, bool>? pathfind;
     private readonly ICallGateSubscriber<bool>? isRunning;
+    private readonly ICallGateSubscriber<bool>? pathfindInProgress;
+    private readonly ICallGateSubscriber<object>? pathfindCancelAll;
 
     public NavmeshBridge(IDalamudPluginInterface? pluginInterface)
     {
@@ -159,6 +163,24 @@ internal sealed class NavmeshBridge
         catch (Exception)
         {
             isRunning = null;
+        }
+
+        try
+        {
+            pathfindInProgress = pluginInterface.GetIpcSubscriber<bool>(PathfindInProgressIpcName);
+        }
+        catch (Exception)
+        {
+            pathfindInProgress = null;
+        }
+
+        try
+        {
+            pathfindCancelAll = pluginInterface.GetIpcSubscriber<object>(PathfindCancelAllIpcName);
+        }
+        catch (Exception)
+        {
+            pathfindCancelAll = null;
         }
     }
 
@@ -355,6 +377,7 @@ internal sealed class NavmeshBridge
 
     private StopOutcome InvokeVnavStop(string name, ICallGateSubscriber<bool> gate, string mode)
     {
+        var cancelledPathfind = TryCancelVnavPathfind();
         if (mode == "function")
         {
             try
@@ -363,7 +386,7 @@ internal sealed class NavmeshBridge
             }
             catch (Exception)
             {
-                return new StopOutcome(true, name, "function", null, "vnavmesh_ipc_error", ReadVnavmeshRunning(), "vnavmesh");
+                return new StopOutcome(true, name, "function", null, cancelledPathfind ? "vnavmesh_stop_error_after_cancel" : "vnavmesh_ipc_error", ReadVnavmeshRunning(), "vnavmesh");
             }
         }
 
@@ -374,7 +397,23 @@ internal sealed class NavmeshBridge
         }
         catch (Exception)
         {
-            return new StopOutcome(true, name, "action", null, "vnavmesh_ipc_error", ReadVnavmeshRunning(), "vnavmesh");
+            return new StopOutcome(true, name, "action", null, cancelledPathfind ? "vnavmesh_stop_error_after_cancel" : "vnavmesh_ipc_error", ReadVnavmeshRunning(), "vnavmesh");
+        }
+    }
+
+    private bool TryCancelVnavPathfind()
+    {
+        if (pathfindInProgress is null || !HasFunction(pathfindInProgress)) return false;
+        if (pathfindCancelAll is null || !HasAction(pathfindCancelAll)) return false;
+        try
+        {
+            if (!pathfindInProgress.InvokeFunc()) return false;
+            pathfindCancelAll.InvokeAction();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -460,16 +499,36 @@ internal sealed class NavmeshBridge
 
     private bool? ReadVnavmeshRunning()
     {
-        if (isRunning is null || !HasFunction(isRunning)) return null;
+        bool? running = null;
+        if (isRunning is not null && HasFunction(isRunning))
+        {
+            try
+            {
+                running = isRunning.InvokeFunc();
+            }
+            catch (Exception)
+            {
+                running = null;
+            }
+        }
 
-        try
+        if (running == true) return true;
+
+        if (pathfindInProgress is not null && HasFunction(pathfindInProgress))
         {
-            return isRunning.InvokeFunc();
+            try
+            {
+                var pending = pathfindInProgress.InvokeFunc();
+                if (pending) return true;
+                running ??= false;
+            }
+            catch (Exception)
+            {
+                // Preserve prior running state if PathfindInProgress fails.
+            }
         }
-        catch (Exception)
-        {
-            return null;
-        }
+
+        return running;
     }
 
     private static bool HasFunction(ICallGateSubscriber subscriber)

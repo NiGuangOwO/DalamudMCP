@@ -67,10 +67,19 @@ internal static class WindowCaptureProcess
             if (!process.HasExited)
             {
                 try { process.Kill(); }
-                catch (InvalidOperationException) when (process.HasExited) { }
-                catch (Win32Exception) when (process.HasExited) { }
-                // A next request must not spawn another worker while this one is still exiting.
-                await process.WaitForExitAsync().ConfigureAwait(false);
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { }
+                // Bound the exit wait so a stuck driver/kernel call cannot wedge screenshots forever.
+                using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (InvalidOperationException) { }
+            }
+            if (!response.IsCompleted)
+            {
+                using var drainCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+                try { await response.WaitAsync(drainCts.Token).ConfigureAwait(false); }
+                catch { /* expected cancellation/IO after termination */ }
             }
         }
     }

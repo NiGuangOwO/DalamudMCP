@@ -11,12 +11,14 @@ internal static class ItemStatData
     private sealed class Contribution { internal int Base; internal int Hq; internal int Materia; }
 
     internal static JObject Calculate(Item item, bool hq, ushort[] materia, byte[] grades, bool live,
-        Func<uint,BaseParam?> parameters, Func<uint,ItemLevel?> levels, Func<uint,Materia?> gems)
+        Func<uint,BaseParam?> parameters, Func<uint,ItemLevel?> levels, Func<uint,Materia?> gems, bool isRelic = false)
     {
         var unknown = new JArray(); var parts = new Dictionary<uint,Contribution>(); var melds = new JArray();
         Contribution Part(uint id) { if (!parts.TryGetValue(id,out var p)) parts[id]=p=new(); return p; }
         for (var i=0;i<Math.Min(item.BaseParam.Count,item.BaseParamValue.Count);i++)
             if (item.BaseParam[i].RowId is { } id && id!=0) Part(id).Base+=item.BaseParamValue[i];
+        if (item.BlockRate!=0) Part(17).Base+=item.BlockRate;
+        if (item.Block!=0) Part(18).Base+=item.Block;
         if (item.DefensePhys!=0) Part(21).Base+=item.DefensePhys;
         if (item.DefenseMag!=0) Part(24).Base+=item.DefenseMag;
         if (item.DamagePhys!=0) Part(12).Base+=item.DamagePhys;
@@ -24,9 +26,13 @@ internal static class ItemStatData
         if (hq)
             for (var i=0;i<Math.Min(item.BaseParamSpecial.Count,item.BaseParamValueSpecial.Count);i++)
                 if (item.BaseParamSpecial[i].RowId is { } id && id!=0) Part(id).Hq+=item.BaseParamValueSpecial[i];
-        var materiaComplete = !live || (materia.Length==5 && grades.Length==5);
-        if (!materiaComplete) unknown.Add("live materia arrays must contain the complete five native slots");
-        for (var i=0;i<Math.Min(5,Math.Min(materia.Length,grades.Length));i++)
+        var relicLike = live && (isRelic || item.Rarity == 7 || (item.MateriaSlotCount == 0 && materia.Any(m => m != 0)));
+        var materiaComplete = !live || (!relicLike && materia.Length==5 && grades.Length==5);
+        if (relicLike)
+            unknown.Add("relic or non-meldable item stores non-materia bytes in native materia slots; decoding skipped");
+        else if (!materiaComplete)
+            unknown.Add("live materia arrays must contain the complete five native slots");
+        for (var i=0;!relicLike && i<Math.Min(5,Math.Min(materia.Length,grades.Length));i++)
         {
             if (materia[i]==0) continue; // Sparse native slots are not a dense prefix.
             var gem=gems(materia[i]); var grade=grades[i];
@@ -49,7 +55,7 @@ internal static class ItemStatData
         foreach (var pair in parts.OrderBy(p=>p.Key))
         {
             var id=pair.Key;var p=pair.Value;var parameter=parameters(id);
-            var applicable=id is not (12 or 13 or 14 or 21 or 24);
+            var applicable=id is not (12 or 13 or 14 or 17 or 18 or 21 or 24);
             int? slot=parameter.HasValue ? SlotPercent(parameter.Value,item.EquipSlotCategory.RowId) : null;
             int? role=parameter.HasValue && item.BaseParamModifier<parameter.Value.MeldParam.Count ? parameter.Value.MeldParam[item.BaseParamModifier] : null;
             var cap=applicable ? ItemStatMath.Cap(level.HasValue ? LevelValue(level.Value,id) : null,slot,role) : null;

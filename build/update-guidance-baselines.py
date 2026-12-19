@@ -17,11 +17,14 @@ def canonical(data):
 
 
 path = root / 'build/guidance-baselines.json'
-prior = json.loads(path.read_text()) if path.exists() else []
+prior = json.loads(path.read_text(encoding='utf-8')) if path.exists() else []
 known = {entry['revision']: entry for entry in prior}
-for commit in git('log', '--format=%H', '--', prefix).decode().splitlines():
+allowed_suffixes = {'.md', '.yaml', '.py'}
+for commit in git('-c', 'core.quotepath=false', 'log', '--format=%H', '--', prefix).decode('utf-8').splitlines():
     files = {}
-    for name in git('ls-tree', '-r', '--name-only', commit, '--', prefix).decode().splitlines():
+    for name in git('-c', 'core.quotepath=false', 'ls-tree', '-r', '--name-only', commit, '--', prefix).decode('utf-8').splitlines():
+        if Path(name).suffix.lower() not in allowed_suffixes:
+            continue
         data = canonical(git('show', commit + ':' + name))
         files[name[len(prefix):]] = hashlib.sha256(data).hexdigest()
     if 'SKILL.md' not in files:

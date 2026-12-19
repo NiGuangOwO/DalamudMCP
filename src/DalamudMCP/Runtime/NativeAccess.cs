@@ -14,7 +14,7 @@ namespace DalamudMCP.Runtime;
 
 internal sealed class NativeAccess
 {
-    private static readonly ConcurrentDictionary<Type,int> Sizes=new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, System.Runtime.CompilerServices.StrongBox<int>> Sizes = new();
     private readonly RuntimeCatalog catalog;
     internal NativeAccess(RuntimeCatalog catalog) { this.catalog = catalog; }
     internal static ulong Address(JToken? token)
@@ -54,8 +54,15 @@ internal sealed class NativeAccess
         if (type == typeof(char) || type == typeof(short) || type == typeof(ushort)) return 2;
         if (type == typeof(int) || type == typeof(uint) || type == typeof(float)) return 4;
         if (type == typeof(long) || type == typeof(ulong) || type == typeof(double)) return 8;
-        if (!type.IsValueType || type.IsAutoLayout) throw new ToolException("Type has no native sequential/explicit layout");
-        var size = Sizes.GetOrAdd(type,t=>{var method=new DynamicMethod("NativeSize",typeof(int),Type.EmptyTypes,typeof(NativeAccess).Module,true);var il=method.GetILGenerator();il.Emit(OpCodes.Sizeof,t);il.Emit(OpCodes.Ret);return method.CreateDelegate<Func<int>>()();});
+        if (!type.IsValueType || type.IsAutoLayout || type.ContainsGenericParameters) throw new ToolException("Type has no native sequential/explicit layout");
+        var size = Sizes.GetValue(type, t =>
+        {
+            var method = new DynamicMethod("NativeSize", typeof(int), Type.EmptyTypes, typeof(NativeAccess).Module, true);
+            var il = method.GetILGenerator();
+            il.Emit(OpCodes.Sizeof, t);
+            il.Emit(OpCodes.Ret);
+            return new System.Runtime.CompilerServices.StrongBox<int>(method.CreateDelegate<Func<int>>()());
+        }).Value;
         return size is > 0 and <= 65536 ? size : throw new ToolException("Native structure exceeds 64 KiB");
     }
     internal static object Decode(byte[] data, Type type)
@@ -81,11 +88,14 @@ internal sealed class NativeAccess
                 var count=attribute is null?0:(int)attribute.ConstructorArguments[0].Value!;
                 var element=type.GetFields(RuntimeCatalog.All).SingleOrDefault(f=>!f.IsStatic)?.FieldType;
                 if(index<0||index>=count||element is null)throw new ToolException("Inline array index outside metadata bounds");
-                address=checked(address+(ulong)(index*Size(element)));type=element;continue;
+                address=checked(address+(ulong)index*(ulong)Size(element));type=element;continue;
             }
             var field = type.GetField(name,RuntimeCatalog.All);
             if (field is null || field.IsStatic) throw new ToolException("Native instance field not found: " + name);
-            address = checked(address + (ulong)Marshal.OffsetOf(type,field.Name).ToInt64()); type = field.FieldType;
+            int offset;
+            try { offset = Marshal.OffsetOf(type, field.Name).ToInt32(); }
+            catch (ArgumentException ex) { throw new ToolException($"Field offset unavailable for {type.Name}.{field.Name}: {ex.Message}"); }
+            address = checked(address + (ulong)offset); type = field.FieldType;
         }
         return (address,type);
     }
@@ -105,7 +115,10 @@ internal sealed class NativeAccess
         var copy = Read(address,Size(type)); var fields = new JArray();
         foreach (var field in type.GetFields(RuntimeCatalog.All).Where(f => !f.IsStatic).Take(128))
         {
-            var offset = (int)Marshal.OffsetOf(type,field.Name); var size = Size(field.FieldType);
+            int offset;
+            try { offset = (int)Marshal.OffsetOf(type, field.Name); }
+            catch (ArgumentException) { continue; }
+            var size = Size(field.FieldType);
             if (offset < 0 || offset > copy.Length - size) throw new ToolException("Field lies outside declared structure");
             fields.Add(new JObject { ["name"] = field.Name, ["type"] = field.FieldType.ToString(), ["offset"] = offset,
                 ["value"] = JToken.FromObject(Decode(copy.AsSpan(offset,size).ToArray(),field.FieldType)) });
@@ -125,17 +138,44 @@ internal sealed class NativeAccess
             var type = catalog.ResolveType(args.Value<string>("type") ?? throw new ToolException("type or hex required"));
             (address,type) = Field(address,type,args.Value<string>("path") ?? throw new ToolException("path required"));
             if (!RuntimeCatalog.Scalar(type) || type == typeof(string)) throw new ToolException("Structured writes support scalar native fields only");
-            var value = catalog.ConvertArgument(args["value"],type); var size = Size(type); var memory = Marshal.AllocHGlobal(Math.Max(size,8));
-            try
-            {
-                if (type == typeof(bool)) Marshal.WriteByte(memory,(bool)value! ? (byte)1 : (byte)0);
-                else Marshal.StructureToPtr(value!,memory,false);
-                data = new byte[size]; Marshal.Copy(memory,data,0,size);
-            }
-            finally { Marshal.FreeHGlobal(memory); }
+            var value = catalog.ConvertArgument(args["value"], type);
+            data = EncodeScalar(value!, type);
         }
         var before = Read(address,data.Length); Write(address,data);
         return new { address = "0x" + address.ToString("X"), before = Convert.ToHexString(before), actual = Convert.ToHexString(Read(address,data.Length)), bytesWritten = data.Length };
+    }
+
+    private static byte[] EncodeScalar(object value, Type type)
+    {
+        if (type.IsEnum)
+        {
+            var underlying = Enum.GetUnderlyingType(type);
+            return EncodeScalar(Convert.ChangeType(value, underlying, CultureInfo.InvariantCulture), underlying);
+        }
+        if (type == typeof(bool)) return new[] { (bool)value ? (byte)1 : (byte)0 };
+        if (type == typeof(byte)) return new[] { (byte)value };
+        if (type == typeof(sbyte)) return new[] { unchecked((byte)(sbyte)value) };
+        if (type == typeof(short)) return BitConverter.GetBytes((short)value);
+        if (type == typeof(ushort)) return BitConverter.GetBytes((ushort)value);
+        if (type == typeof(char)) return BitConverter.GetBytes((ushort)(char)value);
+        if (type == typeof(int)) return BitConverter.GetBytes((int)value);
+        if (type == typeof(uint)) return BitConverter.GetBytes((uint)value);
+        if (type == typeof(long)) return BitConverter.GetBytes((long)value);
+        if (type == typeof(ulong)) return BitConverter.GetBytes((ulong)value);
+        if (type == typeof(float)) return BitConverter.GetBytes((float)value);
+        if (type == typeof(double)) return BitConverter.GetBytes((double)value);
+        if (type == typeof(IntPtr)) return BitConverter.GetBytes(((IntPtr)value).ToInt64());
+        if (type == typeof(UIntPtr)) return BitConverter.GetBytes(((UIntPtr)value).ToUInt64());
+        var size = Size(type);
+        var memory = Marshal.AllocHGlobal(Math.Max(size, 8));
+        try
+        {
+            Marshal.StructureToPtr(value, memory, false);
+            var bytes = new byte[size];
+            Marshal.Copy(memory, bytes, 0, size);
+            return bytes;
+        }
+        finally { Marshal.FreeHGlobal(memory); }
     }
     internal static bool CallSupported(MethodInfo method) => !method.ContainsGenericParameters && !method.ReturnType.IsByRef &&
         (method.ReturnType == typeof(void) || Abi(method.ReturnType)) && method.GetParameters().Length <= 16 && method.GetParameters().All(p => Abi(p.ParameterType)) &&

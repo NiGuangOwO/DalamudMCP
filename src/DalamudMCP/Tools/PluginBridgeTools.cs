@@ -203,8 +203,17 @@ internal static class PluginBridgeTools
             throw new ToolException("key is required");
 
         var capacity = Math.Clamp(args.Value<int?>("capacity") ?? 1000, 16, 10000);
-        var existed = hub.PushData.Find(key) is not null;
-        var subscription = hub.PushData.Subscribe(key, capacity);
+        PushDataSubscriptionSnapshot subscription;
+        bool existed;
+        try
+        {
+            (subscription, existed) = hub.PushData.SubscribeSnapshot(key, capacity);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            throw new ToolException(ex.Message);
+        }
+
         return new JObject
         {
             ["success"] = true,
@@ -214,7 +223,7 @@ internal static class PluginBridgeTools
             ["cursor"] = subscription.Cursor,
             ["received"] = subscription.Received,
             ["dropped"] = subscription.Dropped,
-            ["pending"] = subscription.Pending.Count,
+            ["pending"] = subscription.Pending,
         };
     }
 
@@ -224,12 +233,12 @@ internal static class PluginBridgeTools
         if (string.IsNullOrEmpty(key))
             throw new ToolException("key is required");
 
-        var subscription = hub.PushData.Find(key);
-        if (subscription is null)
+        var maxItems = Math.Clamp(args.Value<int?>("maxItems") ?? 200, 1, 10000);
+        var result = hub.PushData.PollSnapshot(key, maxItems);
+        if (result is null)
             throw new ToolException($"'{key}' is not subscribed; call plugin_data_subscribe first");
 
-        var maxItems = Math.Clamp(args.Value<int?>("maxItems") ?? 200, 1, 10000);
-        var drained = hub.PushData.Poll(key, maxItems);
+        var (drained, subscription) = result.Value;
         return new JObject
         {
             ["success"] = true,
@@ -237,7 +246,7 @@ internal static class PluginBridgeTools
             ["key"] = key,
             ["count"] = drained.Count,
             ["cursor"] = subscription.Cursor,
-            ["pending"] = subscription.Pending.Count,
+            ["pending"] = subscription.Pending,
             ["received"] = subscription.Received,
             ["dropped"] = subscription.Dropped,
             ["entries"] = new JArray(drained.Select(e => new JObject
@@ -262,7 +271,7 @@ internal static class PluginBridgeTools
             ["success"] = removed,
             ["status"] = removed ? "unsubscribe_success" : "not_subscribed",
             ["key"] = key,
-            ["remainingSubscriptions"] = hub.PushData.Subscriptions().Count,
+            ["remainingSubscriptions"] = hub.PushData.SubscriptionCount,
         };
     }
 

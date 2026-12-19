@@ -2,7 +2,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
   <PropertyGroup>
-    <Version>1.0.0.69</Version>
+    <Version>1.0.0.70</Version>
     <!--
       Plugin manifest. DalamudPackager (pulled in by the SDK) reads these properties and
       writes DalamudMCP.json next to the assembly on every build:
@@ -58,10 +58,14 @@
     <Content Include="$(CaptureWorkerBinary)" Link="dalamud-mcp-capture.exe" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="$(CaptureWorkerDigest)" LogicalName="DalamudMCP.WindowCapture.sha256" />
   </ItemGroup>
+  <PropertyGroup>
+    <CaptureShell Condition="'$(CaptureShell)' == '' and '$(OS)' == 'Windows_NT'">powershell.exe -ExecutionPolicy Bypass</CaptureShell>
+    <CaptureShell Condition="'$(CaptureShell)' == ''">pwsh</CaptureShell>
+  </PropertyGroup>
   <Target Name="BuildCaptureWorker" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'"
           Inputs="../../build/build-window-capture.ps1;../WindowCapture/WindowCapture.cpp;$(MSBuildProjectFullPath)"
           Outputs="$(CaptureWorkerBinary);$(CaptureWorkerDigest)">
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)"
-          Command="pwsh -NoProfile -NonInteractive -File &quot;../../build/build-window-capture.ps1&quot; -OutputDirectory &quot;$(CaptureWorkerOutput)&quot;" />
+          Command="$(CaptureShell) -NoProfile -NonInteractive -File &quot;../../build/build-window-capture.ps1&quot; -OutputDirectory &quot;$(CaptureWorkerOutput)&quot;" />
   </Target>
 </Project>

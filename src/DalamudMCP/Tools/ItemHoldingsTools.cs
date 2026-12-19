@@ -59,7 +59,7 @@ internal sealed unsafe class ItemHoldingsTools : IDisposable
         schema["properties"]!["name"]!["minLength"] = 1;
         schema["properties"]!["name"]!["maxLength"] = 128;
         schema["properties"]!["itemId"]!["minimum"] = 1;
-        schema["properties"]!["itemId"]!["maximum"] = uint.MaxValue;
+        schema["properties"]!["itemId"]!["maximum"] = 999_999;
         schema["properties"]!["offset"]!["minimum"] = 0;
         schema["properties"]!["offset"]!["maximum"] = 10000;
         schema["properties"]!["maxResults"]!["minimum"] = 1;

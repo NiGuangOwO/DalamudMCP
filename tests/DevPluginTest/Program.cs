@@ -17,7 +17,11 @@ async Task Reject(Func<Task> action, string label)
     catch (ToolException) { Check(true, label); return; }
     throw new Exception("FAIL expected ToolException: " + label);
 }
-var sdkPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncherCN/addon/Hooks/dev");
+var sdkPath = new[] {
+    Environment.GetEnvironmentVariable("DALAMUD_HOME"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncherCN", "addon", "Hooks", "dev"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncher", "addon", "Hooks", "dev"),
+}.First(d => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "Dalamud.dll")))!;
 AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
 {
     var candidate = Path.Combine(sdkPath, new AssemblyName(e.Name).Name + ".dll");

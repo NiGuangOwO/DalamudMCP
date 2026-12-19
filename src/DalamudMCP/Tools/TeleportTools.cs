@@ -70,8 +70,9 @@ internal static unsafe class TeleportTools
                 matches = matches.Where(e => e.TerritoryId == requestedTerritory.Value).ToList();
             if (requestedSubIndex is not null)
             {
-                var exact = matches.Where(e => e.SubIndex == requestedSubIndex.Value).ToList();
-                if (exact.Count > 0) matches = exact;
+                matches = matches.Where(e => e.SubIndex == requestedSubIndex.Value).ToList();
+                if (matches.Count == 0)
+                    throw new ToolException($"no unlocked aetheryte with id {requestedId.Value} and subIndex {requestedSubIndex.Value}");
             }
 
             if (matches.Count == 0)
@@ -84,7 +85,9 @@ internal static unsafe class TeleportTools
             if (requestedTerritory is not null)
             {
                 var scoped = entries.Where(e => e.TerritoryId == requestedTerritory.Value).ToList();
-                if (scoped.Count > 0) candidates = scoped;
+                if (scoped.Count == 0)
+                    throw new ToolException($"no unlocked aetheryte in territory {requestedTerritory.Value}");
+                candidates = scoped;
             }
 
             var ranked = candidates

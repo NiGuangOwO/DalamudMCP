@@ -116,7 +116,10 @@ internal static class ClientTools
         var map = cs.MapId;
 
         // RowRef<T>.Create does not exist; the sheet lookup is the supported path.
-        var territoryName = svc.Sheet<TerritoryType>().GetRowOrDefault(territory)?.Name.ExtractText();
+        var territoryRow = svc.Sheet<TerritoryType>().GetRowOrDefault(territory);
+        var territoryName = territoryRow?.PlaceName.ValueNullable?.Name.ExtractText();
+        if (string.IsNullOrEmpty(territoryName))
+            territoryName = territoryRow?.Name.ExtractText();
 
         return new JObject
         {

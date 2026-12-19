@@ -19,6 +19,7 @@
     <Compile Include="..\..\..\src\DalamudMCP\Mcp\Json.cs" Link="Mcp\Json.cs" />
     <Compile Include="..\..\..\src\DalamudMCP\Mcp\MiniHttp.cs" Link="Mcp\MiniHttp.cs" />
     <Compile Include="..\..\..\src\DalamudMCP\Mcp\ToolRegistry.cs" Link="Mcp\ToolRegistry.cs" />
+    <Compile Include="..\..\..\src\DalamudMCP\Mcp\McpInstructions.cs" Link="Mcp\McpInstructions.cs" />
     <Compile Include="..\..\..\src\DalamudMCP\Mcp\McpServer.cs" Link="Mcp\McpServer.cs" />
   </ItemGroup>
 

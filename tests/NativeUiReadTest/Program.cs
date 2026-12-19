@@ -891,8 +891,9 @@ unsafe class Program
             var table=System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(tableType);
             var tableFlags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
             void SetPointer(string name,nint pointer){var field=tableType.GetField(name,tableFlags)!;field.SetValue(table,Pointer.Box((void*)pointer,field.FieldType));}
+            var ownerFieldName=tableType.GetField("atkUnitBase",tableFlags)!=null?"atkUnitBase":"<AtkUnitBase>k__BackingField";
             var modified=Allocate(32);var original=Allocate(32);
-            SetPointer("atkUnitBase",unit);SetPointer("<ModifiedVirtualTable>k__BackingField",modified);SetPointer("<OriginalVirtualTable>k__BackingField",original);
+            SetPointer(ownerFieldName,unit);SetPointer("<ModifiedVirtualTable>k__BackingField",modified);SetPointer("<OriginalVirtualTable>k__BackingField",original);
             var dispatch=plugin.GetType("DalamudMCP.Tools.AddonDispatchTools")!.GetMethod("FindOriginal",BindingFlags.NonPublic|BindingFlags.Static)!;
             nint FindOriginal(System.Collections.IEnumerable entries,nint owner,nint current)=>(nint)dispatch.Invoke(null,new object?[]{entries,owner,current})!;
             Check(FindOriginal(new object?[]{null,"unsupported",table},unit,modified)==original,"original dispatch uses exact SDK table and matching owner/current table");

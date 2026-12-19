@@ -89,7 +89,7 @@ internal static class EventTools
         var timeoutMs = Math.Clamp(args.Value<int?>("timeoutMs") ?? 10000, 1, 30000);
 
         var result = await hub.Buffer
-            .WaitAsync(afterId, types, count, TimeSpan.FromMilliseconds(timeoutMs), CancellationToken.None)
+            .WaitAsync(afterId, types, count, TimeSpan.FromMilliseconds(timeoutMs), hub.StopToken)
             .ConfigureAwait(false);
 
         return new JObject
@@ -115,8 +115,8 @@ internal static class EventTools
         var typeList = types?.Select(t => t.Value<string>() ?? string.Empty)
             .Where(t => t.Length > 0).ToArray();
 
-        long? since = args.TryGetValue("since", out var sinceTok) ? sinceTok.Value<long>() : null;
-        long? before = args.TryGetValue("before", out var beforeTok) ? beforeTok.Value<long>() : null;
+        long? since = args.TryGetValue("since", out var sinceTok) && sinceTok.Type != JTokenType.Null ? sinceTok.Value<long>() : null;
+        long? before = args.TryGetValue("before", out var beforeTok) && beforeTok.Type != JTokenType.Null ? beforeTok.Value<long>() : null;
 
         var cursor = hub.Buffer.LastId;
         var events = hub.Buffer.Query(typeList, count, since, before);

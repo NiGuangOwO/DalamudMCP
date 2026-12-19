@@ -28,8 +28,11 @@ internal static unsafe class AddonDispatchTools
         try
         {
             var type = typeof(IDalamudPluginInterface).Assembly.GetType("Dalamud.Game.Addon.Lifecycle.AddonLifecycle");
-            var field = type?.GetField("AllocatedTables", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-            if (field?.GetValue(null) is not IEnumerable entries) return Unavailable(name, "installed lifecycle registry is unsupported");
+            var flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+            IEnumerable? entries = type?.GetField("AllocatedTables", flags)?.GetValue(null) as IEnumerable;
+            if (entries is null && type?.GetField("TablesByAddon", flags)?.GetValue(null) is IDictionary byAddon)
+                entries = byAddon.Values;
+            if (entries is null) return Unavailable(name, "installed lifecycle registry is unsupported");
             var original = FindOriginal(entries, (nint)unit, current);
             if (original == 0) return Unavailable(name, "matching original lifecycle table is unavailable");
             var oldHandler = MemoryProbe.TryReadStruct<ulong>((ulong)original + 16, out var error);
@@ -65,7 +68,7 @@ internal static unsafe class AddonDispatchTools
             var type = entry.GetType();
             if (type.FullName != "Dalamud.Game.Addon.Lifecycle.AddonVirtualTable") continue;
             var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            var owner = type.GetField("atkUnitBase", flags);
+            var owner = type.GetField("atkUnitBase", flags) ?? type.GetField("<AtkUnitBase>k__BackingField", flags);
             var changed = type.GetField("<ModifiedVirtualTable>k__BackingField", flags);
             var original = type.GetField("<OriginalVirtualTable>k__BackingField", flags);
             if (owner?.FieldType != typeof(AtkUnitBase*) || changed?.FieldType != typeof(AtkUnitBase.AtkUnitBaseVirtualTable*) ||

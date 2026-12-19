@@ -15,7 +15,9 @@
 # Exit code 0 means every interop check and the negative control passed.
 
 [CmdletBinding()]
-param()
+param(
+    [switch]$AllowSkipWithoutNode
+)
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -29,8 +31,12 @@ $notificationsExit = 1
 Push-Location $here
 try {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-        Write-Host 'node was not found on PATH; skipping the interop checks.' -ForegroundColor Yellow
-        exit 0
+        if ($AllowSkipWithoutNode) {
+            Write-Host 'node was not found on PATH; skipping the interop checks.' -ForegroundColor Yellow
+            exit 0
+        }
+        Write-Host 'node was not found on PATH; interop checks require node (pass -AllowSkipWithoutNode to skip).' -ForegroundColor Red
+        exit 1
     }
 
     if (-not (Test-Path (Join-Path $here 'node_modules\@modelcontextprotocol\sdk'))) {
@@ -53,6 +59,7 @@ try {
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
     $host_ = [System.Diagnostics.Process]::Start($psi)
+    $stderrTask = $host_.StandardError.ReadToEndAsync()
 
     try {
         # The host prints "PORT <n>" once it is listening; block until it does.
@@ -79,7 +86,6 @@ try {
 
         # The REAL tool payload, validated by the official parser and by the ajv that ships
         # inside the SDK. PluginLoadTest dumps it when DALAMUD_MCP_DUMP_TOOLS is set.
-        $realTools = Join-Path $here 'real-tools.json'
         $dumpPath = Join-Path ([System.IO.Path]::GetTempPath()) "dalamud-mcp-real-tools-$PID.json"
         $env:DALAMUD_MCP_DUMP_TOOLS = $dumpPath
         try {
@@ -92,10 +98,9 @@ try {
             $loadExit = $LASTEXITCODE
 
             if (Test-Path $dumpPath) {
-                Copy-Item $dumpPath $realTools -Force
                 Write-Host ''
                 Write-Host '--- real-tool schema validation: the official SDK + ajv against every shipped tool ---'
-                & node (Join-Path $here 'validate-real-tools.mjs') $realTools
+                & node (Join-Path $here 'validate-real-tools.mjs') $dumpPath
                 $realExit = $LASTEXITCODE
             }
             else {
@@ -112,6 +117,12 @@ try {
         # Closing stdin is the host's shutdown signal.
         try { $host_.StandardInput.Close() } catch { }
         if (-not $host_.WaitForExit(5000)) { try { $host_.Kill() } catch { } }
+        try {
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
+            if (-not [string]::IsNullOrWhiteSpace($stderrText)) {
+                Write-Host "--- host stderr ---`n$stderrText" -ForegroundColor DarkYellow
+            }
+        } catch { }
     }
 
     Write-Host ''

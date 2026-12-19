@@ -176,24 +176,31 @@ internal static class AddonButtonWorkflow
         }
     }
 
+    private sealed record DispatchOutcome(ulong ContentId, JObject Button, bool InputDispatched);
+
     private static async Task<JObject> Execute(GameServices svc, Request request, CancellationToken lifetime)
     {
         var time = Stopwatch.StartNew();
+        var inputAttempted = 0;
         var output = new JObject { ["status"] = "stopped", ["outcomeVerified"] = false,
             ["inputAttempted"] = false, ["inputDispatched"] = false };
         try
         {
             using var preflight = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             preflight.CancelAfter(1800);
-            var contentId = await FrameworkWorkflow.Frame(svc.Framework, () => Dispatch(svc, request, output, preflight.Token),
+            var dispatched = await FrameworkWorkflow.Frame(svc.Framework,
+                () => Dispatch(svc, request, ref inputAttempted, preflight.Token),
                 preflight.Token).ConfigureAwait(false);
+            output["button"] = dispatched.Button;
+            output["inputAttempted"] = Volatile.Read(ref inputAttempted) != 0;
+            output["inputDispatched"] = dispatched.InputDispatched;
             if (request.DryRun)
             {
                 output["status"] = "dry_run";
                 return output;
             }
             var result = await FrameworkWorkflow.Wait(svc.Framework,
-                () => Observe(svc, request, contentId) ?? new JObject(), x => x.HasValues, request.Timeout, lifetime)
+                () => Observe(svc, request, dispatched.ContentId) ?? new JObject(), x => x.HasValues, request.Timeout, lifetime)
                 .ConfigureAwait(false);
             if (result is { HasValues: true })
             {
@@ -210,24 +217,29 @@ internal static class AddonButtonWorkflow
         }
         catch (ToolException ex)
         {
-            if (output.Value<bool>("inputAttempted")) output["status"] = "unverified";
+            var attempted = Volatile.Read(ref inputAttempted) != 0;
+            output["inputAttempted"] = attempted;
+            if (attempted) output["status"] = "unverified";
             output["reason"] = ex.Message;
             return output;
         }
         catch (OperationCanceledException)
         {
-            if (output.Value<bool>("inputAttempted")) output["status"] = "unverified";
+            var attempted = Volatile.Read(ref inputAttempted) != 0;
+            output["inputAttempted"] = attempted;
+            if (attempted) output["status"] = "unverified";
             output["reason"] = lifetime.IsCancellationRequested ? "plugin_unloading" : "framework_wait_cancelled";
             return output;
         }
         finally { output["elapsedMs"] = time.ElapsedMilliseconds; }
     }
 
-    private static unsafe ulong Dispatch(GameServices svc, Request request, JObject output, CancellationToken token)
+    private static unsafe DispatchOutcome Dispatch(GameServices svc, Request request, ref int inputAttempted, CancellationToken token)
     {
         if (!svc.Config.AllowMutatingTools) throw new ToolException("mutation access is closed");
         if (!svc.ClientState.IsLoggedIn || svc.ClientState.TerritoryType != request.Territory ||
-            svc.ClientState.IsPvP || svc.Condition[ConditionFlag.BetweenAreas] || svc.Condition[ConditionFlag.InCombat] ||
+            svc.ClientState.IsPvP || svc.Condition[ConditionFlag.BetweenAreas] || svc.Condition[ConditionFlag.BetweenAreas51] ||
+            svc.Condition[ConditionFlag.InCombat] ||
             svc.ObjectTable.LocalPlayer is not { IsDead: false } player || !svc.PlayerState.IsLoaded ||
             svc.PlayerState.ContentId == 0)
             throw new ToolException("player or source territory is not ready for this button");
@@ -256,21 +268,20 @@ internal static class AddonButtonWorkflow
         var vtable = MemoryProbe.TryReadStruct<AtkEventListener.AtkEventListenerVirtualTable>((ulong)unit->VirtualTable, out _);
         if (!vtable.HasValue || MemoryProbe.Query((ulong)(nint)vtable.Value.ReceiveEvent)?.Executable != true)
             throw new ToolException("the addon's registered native event receiver is unavailable");
-        output["button"] = new JObject
+        var buttonInfo = new JObject
         {
             ["addon"] = request.Addon, ["addonId"] = request.AddonId, ["nodeId"] = request.NodeId,
             ["label"] = request.Label, ["event"] = "ButtonClick", ["eventParam"] = param,
         };
-        if (request.DryRun) return contentId;
+        if (request.DryRun) return new DispatchOutcome(contentId, buttonInfo, false);
         click["param"] = param;
         token.ThrowIfCancellationRequested();
         if (!svc.Config.AllowMutatingTools) throw new ToolException("mutation access is closed");
-        output["inputAttempted"] = true;
+        Volatile.Write(ref inputAttempted, 1);
         var dispatched = (JObject)UiTools.ClickAddonElement(click);
         if (!dispatched.Value<bool>("clicked"))
             throw new ToolException("the guarded native button event was not dispatched");
-        output["inputDispatched"] = true;
-        return contentId;
+        return new DispatchOutcome(contentId, buttonInfo, true);
     }
 
     private static unsafe AtkResNode* VisibleNode(AtkUnitBase* unit, int id, uint[] path)

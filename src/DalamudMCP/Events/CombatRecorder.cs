@@ -31,11 +31,12 @@ internal sealed class CombatRecorder : IDisposable
     private CombatRecording recording = new();
     private readonly CombatArchive? archive;
     private readonly Dictionary<uint, (uint Owner, ulong Id)> actors = new();
-    private readonly Dictionary<(uint, uint), (ushort Param, uint Source)> statuses = new();
+    private readonly Dictionary<(uint TargetId, uint StatusId, uint SourceId), ushort> statuses = new();
     private readonly Dictionary<uint, uint> casts = new();
     private readonly Dictionary<uint, bool> deaths = new();
     private readonly Dictionary<uint, string> actionNames = new();
     private volatile bool enabled;
+    private int inFlight;
     private int pendingCount;
     private int droppedPackets;
     private int invalidPackets;
@@ -84,8 +85,8 @@ internal sealed class CombatRecorder : IDisposable
             "Reads memory or the automatic gzip archive without changing capture. Summarizes observed effect counts and gaps per actor/action, and returns a compact timeline ordered by (elapsedMs, id). " +
             "The encounter's partial start/event drops and the recorder session's packet loss remain separate from output truncation. Gaps measure observed effects, not confirmed casts or GCD uptime. " + Coverage,
             AnalysisSchema(), Analyze);
-        registry.Add("combat_recording_export", "Export combat encounter", "Writes one retained encounter as JSON under the plugin config combat-recordings folder. No arbitrary path. Keeps the most recent 10 exports. Includes coverage limitations and raw effects.",
-            Json.Schema(("encounterId", "string", "Encounter id; latest if omitted", false)), Export);
+        registry.AddAsync("combat_recording_export", "Export combat encounter", "Writes one retained encounter as JSON under the plugin config combat-recordings folder. No arbitrary path. Keeps the most recent 10 exports. Includes coverage limitations and raw effects.",
+            Json.Schema(("encounterId", "string", "Encounter id; latest if omitted", false)), ExportAsync);
         svc.Framework.Update += Watch;
     }
 
@@ -271,7 +272,7 @@ internal sealed class CombatRecorder : IDisposable
     {
         if (args["enabled"]?.Type != JTokenType.Boolean) throw new ToolException("enabled must be a boolean");
         if (!args.Value<bool>("enabled"))
-        { svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); Stop("disabled"); return Status(); }
+        { deadline = 0; svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); Stop("disabled"); return Status(); }
         var scope = args.Value<string>("scope") ?? svc.Config.CombatRecordingScope;
         if (scope != "local" && scope != "all") throw new ToolException("scope must be local or all");
         var maxEvents = Bounded(args, "maxEvents", svc.Config.CombatRecordingMaxEvents, 100, 50000);
@@ -289,6 +290,7 @@ internal sealed class CombatRecorder : IDisposable
         svc.Config.CombatRecordingMaxEncounters = maxEncounters;
         svc.PluginInterface!.SavePluginConfig(svc.Config);
         if (changed) recording = NewRecording();
+        if (duration == 0) deadline = 0;
         startFaulted = false;
         startError = null;
         if (svc.ClientState.IsLoggedIn && svc.ObjectTable.LocalPlayer != null)
@@ -306,7 +308,7 @@ internal sealed class CombatRecorder : IDisposable
             throw new ToolException("SDK ActionEffectHandler.Receive is unresolved or non-executable; no hook installed");
         try
         {
-            hook = svc.Interop.HookFromAddress<ActionEffectHandler.Delegates.Receive>(address, Receive);
+            hook ??= svc.Interop.HookFromAddress<ActionEffectHandler.Delegates.Receive>(address, Receive);
             allActors = svc.Config.CombatRecordingScope == "all";
             territory = svc.ClientState.TerritoryType;
             if (!preserveDeadline) deadline = duration == 0 ? 0 : Now + duration * 1000L;
@@ -314,7 +316,8 @@ internal sealed class CombatRecorder : IDisposable
             enabled = true;
             svc.Framework.Update += Update;
             Update(svc.Framework);
-            hook.Enable();
+            if (!enabled || hook is null) return;
+            if (!hook.IsEnabled) hook.Enable();
         }
         catch (Exception ex)
         {
@@ -334,23 +337,37 @@ internal sealed class CombatRecorder : IDisposable
     private unsafe void Receive(uint source, Character* caster, Vector3* position, ActionEffectHandler.Header* header,
         ActionEffectHandler.TargetEffects* effects, GameObjectId* targets)
     {
-        // Snapshot arguments before Original; it may consume/modify packet storage. Never dereference caller pointers.
+        Interlocked.Increment(ref inFlight);
         try
         {
-            if (enabled)
+            // Snapshot arguments before Original; it may consume/modify packet storage. Never dereference caller pointers.
+            try
             {
-                var copied = CombatPacketReader.Copy((ulong)header, (ulong)effects, (ulong)targets);
-                if (copied is { } packet)
+                if (enabled)
                 {
-                    if (System.Threading.Interlocked.Increment(ref pendingCount) <= 2048)
-                        pending.Enqueue((Now, source, packet.Header, packet.Effects, packet.Targets));
-                    else { System.Threading.Interlocked.Decrement(ref pendingCount); System.Threading.Interlocked.Increment(ref droppedPackets); }
+                    var copied = CombatPacketReader.Copy((ulong)header, (ulong)effects, (ulong)targets);
+                    if (copied is { } packet)
+                    {
+                        if (enabled && Interlocked.Increment(ref pendingCount) <= 2048)
+                            pending.Enqueue((Now, source, packet.Header, packet.Effects, packet.Targets));
+                        else { Interlocked.Decrement(ref pendingCount); Interlocked.Increment(ref droppedPackets); }
+                    }
+                    else Interlocked.Increment(ref invalidPackets);
                 }
-                else System.Threading.Interlocked.Increment(ref invalidPackets);
+            }
+            catch (Exception) { Interlocked.Increment(ref invalidPackets); }
+
+            var currentHook = Volatile.Read(ref hook);
+            if (currentHook is not null)
+            {
+                try { currentHook.Original(source, caster, position, header, effects, targets); }
+                catch { /* never propagate across native boundary */ }
             }
         }
-        catch (Exception) { System.Threading.Interlocked.Increment(ref invalidPackets); }
-        hook!.Original(source, caster, position, header, effects, targets);
+        finally
+        {
+            Interlocked.Decrement(ref inFlight);
+        }
     }
 
     private void Update(IFramework framework)
@@ -362,11 +379,11 @@ internal sealed class CombatRecorder : IDisposable
             var player = svc.ObjectTable.LocalPlayer;
             if (!svc.Config.AllowMutatingTools) { Stop("mutation_gate_closed"); return; }
             if (deadline != 0 && now >= deadline)
-            { Drain(); svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); Stop("timeout"); return; }
+            { Drain(); deadline = 0; svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); Stop("timeout"); return; }
             if (player == null || !svc.ClientState.IsLoggedIn)
             {
                 Drain();
-                if (deadline != 0) { svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); }
+                if (deadline != 0) { deadline = 0; svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); }
                 Stop("logout"); return;
             }
             if (territory != svc.ClientState.TerritoryType) { Drain(); recording.End(now, "territory_changed"); territory = svc.ClientState.TerritoryType; statuses.Clear(); casts.Clear(); deaths.Clear(); }
@@ -388,10 +405,11 @@ internal sealed class CombatRecorder : IDisposable
             firstFrame = false;
             if (recording.Active == null || now - lastSample < 100) return;
             lastSample = now;
-            var current = new HashSet<(uint, uint)>();
+            var current = new HashSet<(uint TargetId, uint StatusId, uint SourceId)>();
             var unavailable = new HashSet<uint>();
             foreach (var actor in svc.ObjectTable.OfType<Dalamud.Game.ClientState.Objects.Types.IBattleChara>().Take(256))
             {
+                if (!actor.IsValid()) continue;
                 if (!allActors && actor.EntityId != localId && actor.OwnerId != localId) continue;
                 var source = actor.EntityId;
                 if (!deaths.TryGetValue(source, out var dead) || dead != actor.IsDead)
@@ -406,7 +424,8 @@ internal sealed class CombatRecorder : IDisposable
                     if (action != oldCast)
                         recording.Record(now, new JObject { ["type"] = action == 0 ? "cast_end_observed" : "cast_start_observed",
                             ["sourceId"] = source, ["actionId"] = action == 0 ? oldCast : action,
-                            ["targetId"] = (ulong)cast.TargetId, ["totalCastTime"] = cast.TotalCastTime });
+                            ["targetId"] = (ulong)cast.TargetId,
+                            ["totalCastTime"] = float.IsFinite(cast.TotalCastTime) ? cast.TotalCastTime : null });
                     casts[source] = action;
                 }
                 if (CharacterStatusRead.Read(actor.Address) is not { } manager)
@@ -418,20 +437,20 @@ internal sealed class CombatRecorder : IDisposable
                 foreach (ref readonly var status in manager.Status)
                 {
                     if (status.StatusId == 0) continue;
-                    var key = (source, status.StatusId);
-                    current.Add(key);
                     var sourceId = status.SourceObject.ObjectId;
-                    var value = (status.Param, sourceId);
-                    if (!statuses.TryGetValue(key, out var previous) || previous != value)
+                    var key = (source, status.StatusId, sourceId);
+                    current.Add(key);
+                    if (!statuses.TryGetValue(key, out var previous) || previous != status.Param)
                         recording.Record(now, new JObject { ["type"] = "status_observed", ["targetId"] = source,
                             ["statusId"] = status.StatusId, ["sourceId"] = sourceId,
-                            ["param"] = status.Param, ["remainingTime"] = status.RemainingTime });
-                    statuses[key] = value;
+                            ["param"] = status.Param,
+                            ["remainingTime"] = float.IsFinite(status.RemainingTime) ? status.RemainingTime : null });
+                    statuses[key] = status.Param;
                 }
             }
-            foreach (var key in statuses.Keys.Where(k => !current.Contains(k) && !unavailable.Contains(k.Item1)).ToArray())
+            foreach (var key in statuses.Keys.Where(k => !current.Contains(k) && !unavailable.Contains(k.TargetId)).ToArray())
             {
-                recording.Record(now, new JObject { ["type"] = "status_removed_observed", ["targetId"] = key.Item1, ["statusId"] = key.Item2 });
+                recording.Record(now, new JObject { ["type"] = "status_removed_observed", ["targetId"] = key.TargetId, ["statusId"] = key.StatusId, ["sourceId"] = key.SourceId });
                 statuses.Remove(key);
             }
             foreach (var id in casts.Keys.Where(id => !actors.ContainsKey(id)).ToArray()) { casts.Remove(id); deaths.Remove(id); }
@@ -474,33 +493,52 @@ internal sealed class CombatRecorder : IDisposable
             recording.Record(p.Time, new JObject { ["type"] = "action_effect", ["sourceId"] = p.Source,
                 ["ownerId"] = actor.Owner, ["actionId"] = p.Header.ActionId, ["actionName"] = name,
                 ["actionType"] = (byte)p.Header.ActionType, ["globalSequence"] = p.Header.GlobalSequence,
-                ["sourceSequence"] = p.Header.SourceSequence, ["animationLock"] = p.Header.AnimationLock,
+                ["sourceSequence"] = p.Header.SourceSequence,
+                ["animationLock"] = float.IsFinite(p.Header.AnimationLock) ? p.Header.AnimationLock : null,
                 ["targets"] = targets }, allowPreRoll: own);
         }
     }
 
-    private object Export(JObject args)
+    private async Task<object?> ExportAsync(JObject args)
     {
-        var fight = recording.Get(args.Value<string>("encounterId"));
-        var dir = Path.Combine(svc.PluginInterface!.GetPluginConfigDirectory(), "combat-recordings");
-        Directory.CreateDirectory(dir);
-        var path = Path.Combine(dir, $"combat-{fight.Id}.json");
-        var json = JsonConvert.SerializeObject(Payload(fight), Formatting.Indented);
-        File.WriteAllText(path + ".tmp", json);
-        File.Move(path + ".tmp", path, true);
-        foreach (var old in new DirectoryInfo(dir).GetFiles("combat-*.json").OrderByDescending(f => f.LastWriteTimeUtc).Skip(10)) old.Delete();
-        return new { path, eventCount = fight.Events.Count, bytes = new FileInfo(path).Length };
+        var encounterId = args.Value<string>("encounterId");
+        var snapshot = await svc.Framework.RunOnFrameworkThread(() =>
+        {
+            var fight = recording.Get(encounterId);
+            var dir = Path.Combine(svc.PluginInterface!.GetPluginConfigDirectory(), "combat-recordings");
+            return (Id: fight.Id, Dir: dir, EventCount: fight.Events.Count, Payload: Payload(fight));
+        }).ConfigureAwait(false);
+        return await Task.Run<object>(() =>
+        {
+            Directory.CreateDirectory(snapshot.Dir);
+            var path = Path.Combine(snapshot.Dir, $"combat-{snapshot.Id}.json");
+            var temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                var json = JsonConvert.SerializeObject(snapshot.Payload, Formatting.Indented);
+                File.WriteAllText(temp, json);
+                File.Move(temp, path, true);
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            }
+            foreach (var old in new DirectoryInfo(snapshot.Dir).GetFiles("combat-*.json").OrderByDescending(f => f.LastWriteTimeUtc).Skip(10))
+            {
+                try { old.Delete(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            return new { path, eventCount = snapshot.EventCount, bytes = new FileInfo(path).Length };
+        }).ConfigureAwait(false);
     }
 
     public void Stop(string reason = "listener_stopped")
     {
         enabled = false;
         svc.Framework.Update -= Update;
-        hook?.Disable();
-        hook?.Dispose();
-        hook = null;
+        // Retain the disabled hook across Stop() so an in-flight detour never hits a disposed trampoline.
+        try { if (hook?.IsEnabled == true) hook.Disable(); } catch { }
         recording.End(Now, reason);
-        while (pending.TryDequeue(out _)) System.Threading.Interlocked.Decrement(ref pendingCount);
+        while (pending.TryDequeue(out _)) Interlocked.Decrement(ref pendingCount);
         actors.Clear(); statuses.Clear(); casts.Clear(); deaths.Clear(); actionNames.Clear();
     }
     public void Dispose()
@@ -509,6 +547,11 @@ internal sealed class CombatRecorder : IDisposable
         svc.Framework.Update -= Watch;
         if (enabled) Drain();
         Stop("plugin_unloaded");
+        var waitUntil = Environment.TickCount64 + 250;
+        while (Volatile.Read(ref inFlight) > 0 && Environment.TickCount64 < waitUntil)
+            Thread.Yield();
+        var currentHook = Interlocked.Exchange(ref hook, null);
+        try { currentHook?.Dispose(); } catch { }
         archive?.Dispose();
     }
 }

@@ -54,6 +54,7 @@ internal static unsafe class CallbackProbe
     private static IGameInteropProvider? interop;
     private static Hook<FireCallbackDelegate>? hook;
     private static FireCallbackDelegate? detourDelegate;
+    private static int inFlight;
 
     /// <summary>Initialize once from Plugin's constructor-injected services.</summary>
     public static void Initialize(IGameInteropProvider provider, ISigScanner scanner)
@@ -61,7 +62,7 @@ internal static unsafe class CallbackProbe
         interop = provider;
     }
 
-    public static bool IsHooked => hook?.IsEnabled == true;
+    public static bool IsHooked => System.Threading.Volatile.Read(ref hook)?.IsEnabled == true;
 
     /// <summary>Install the FireCallback hook. Idempotent.</summary>
     public static object Enable()
@@ -83,7 +84,7 @@ internal static unsafe class CallbackProbe
                     throw new ToolException("FireCallback function pointer is unresolved or not executable; probe not installed");
 
                 detourDelegate ??= FireCallbackDetour;
-                hook = interop.HookFromAddress<FireCallbackDelegate>(target, FireCallbackDetour);
+                hook = interop.HookFromAddress<FireCallbackDelegate>(target, detourDelegate);
             }
             catch (Exception ex) when (ex is not ToolException)
             {
@@ -105,11 +106,15 @@ internal static unsafe class CallbackProbe
 
     public static object Disable()
     {
-        if (hook is null || !hook.IsEnabled)
+        var current = System.Threading.Interlocked.Exchange(ref hook, null);
+        if (current is null)
             return new JObject { ["hooked"] = false, ["already"] = true };
 
-        hook.Dispose();
-        hook = null;
+        try { if (current.IsEnabled) current.Disable(); } catch { }
+        var deadline = Environment.TickCount64 + 250;
+        while (System.Threading.Volatile.Read(ref inFlight) > 0 && Environment.TickCount64 < deadline)
+            System.Threading.Thread.Yield();
+        try { current.Dispose(); } catch { }
         return new JObject { ["hooked"] = false, ["restored"] = true };
     }
 
@@ -142,94 +147,131 @@ internal static unsafe class CallbackProbe
     private static byte FireCallbackDetour(
         AtkUnitBase* self, uint valueCount, AtkValue* values, byte close)
     {
-        byte ret;
+        System.Threading.Interlocked.Increment(ref inFlight);
         try
         {
-            ret = hook!.Original(self, valueCount, values, close);
-        }
-        catch
-        {
-            // Never let the probe break the game's own callback path.
-            return 0;
-        }
-
-        try
-        {
+            // Snapshot name and AtkValues BEFORE invoking Original: close != 0 or callback
+            // handlers can immediately destroy the addon or free temporary string buffers.
             var name = "<unknown>";
-            if (self is not null)
-            {
-                try { name = self->NameString; }
-                catch { /* keep placeholder */ }
-            }
-
             var decoded = new JArray();
-            var v = values;
-            var n = Math.Min(valueCount, MaxDecodedValues);
-            for (uint i = 0; i < n; i++, v++)
+            try
             {
-                try { decoded.Add(DecodeAtkValue(v)); }
-                catch { decoded.Add(new JObject { ["type"] = "DecodeError" }); }
+                if (self is not null && MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)(nuint)self, out _) is not null)
+                    name = self->NameString;
+
+                if (values is not null)
+                {
+                    var n = Math.Min(valueCount, MaxDecodedValues);
+                    for (uint i = 0; i < n; i++)
+                    {
+                        var val = MemoryProbe.TryReadStruct<AtkValue>((ulong)(nuint)(values + i), out _);
+                        if (val is null)
+                        {
+                            decoded.Add(new JObject { ["type"] = "Unreadable" });
+                            continue;
+                        }
+                        try { decoded.Add(DecodeAtkValue(val.Value)); }
+                        catch { decoded.Add(new JObject { ["type"] = "DecodeError" }); }
+                    }
+                }
+            }
+            catch
+            {
+                // The probe must never break the game's callback dispatch.
             }
 
-            while (Captured.Count >= MaxCaptured && Captured.TryDequeue(out _))
+            byte ret = 0;
+            var currentHook = System.Threading.Volatile.Read(ref hook);
+            if (currentHook is not null)
             {
+                try { ret = currentHook.Original(self, valueCount, values, close); }
+                catch { return 0; }
             }
 
-            Captured.Enqueue(new CapturedCallback(
-                DateTime.UtcNow, name, valueCount, decoded, close != 0, ret != 0));
+            try
+            {
+                while (Captured.Count >= MaxCaptured && Captured.TryDequeue(out _))
+                {
+                }
+
+                Captured.Enqueue(new CapturedCallback(
+                    DateTime.UtcNow, name, valueCount, decoded, close != 0, ret != 0));
+            }
+            catch
+            {
+                // The probe must never break the game's callback dispatch.
+            }
+
+            return ret;
         }
-        catch
+        finally
         {
-            // The probe must never break the game's callback dispatch.
+            System.Threading.Interlocked.Decrement(ref inFlight);
         }
-
-        return ret;
     }
 
-    /// <summary>Decode one AtkValue (Type at +0x0, value union at +0x8, size 0x10)
-    /// following SimpleTweaks' CallbackDetour switch, with the full FCS
-    /// AtkValueType set.</summary>
-    private static JObject DecodeAtkValue(AtkValue* v)
+    private static string ReadGuardedWideString(ulong address)
     {
-        var type = v->Type;
+        if (address == 0) return string.Empty;
+        var bytes = MemoryProbe.TryReadBytes(address, 512, out _);
+        if (bytes is null || bytes.Length < 2) return string.Empty;
+        var evenLen = bytes.Length & ~1;
+        var chars = evenLen / 2;
+        for (var i = 0; i < chars; i++)
+        {
+            if (bytes[i * 2] == 0 && bytes[i * 2 + 1] == 0)
+                return System.Text.Encoding.Unicode.GetString(bytes, 0, i * 2);
+        }
+        return System.Text.Encoding.Unicode.GetString(bytes, 0, evenLen);
+    }
+
+    /// <summary>Decode one copied AtkValue (Type at +0x0, value union at +0x8, size 0x10)
+    /// without dereferencing unvalidated string pointers.</summary>
+    private static JObject DecodeAtkValue(AtkValue v)
+    {
+        var type = v.Type;
         var obj = new JObject { ["type"] = type.ToString() };
         switch (type)
         {
             case AtkValueType.Bool:
-                obj["value"] = v->Byte != 0;
+                obj["value"] = v.Byte != 0;
                 break;
             case AtkValueType.Int:
-                obj["value"] = v->Int;
+                obj["value"] = v.Int;
                 break;
             case AtkValueType.Int64:
-                obj["value"] = v->Int64;
+                obj["value"] = v.Int64;
                 break;
             case AtkValueType.UInt:
-                obj["value"] = v->UInt;
+                obj["value"] = v.UInt;
                 break;
             case AtkValueType.UInt64:
-                obj["value"] = v->UInt64;
+                obj["value"] = v.UInt64;
                 break;
             case AtkValueType.Float:
-                obj["value"] = v->Float;
+                obj["value"] = float.IsFinite(v.Float) ? v.Float : null;
                 break;
             case AtkValueType.String:
             case AtkValueType.ManagedString:
             case AtkValueType.ConstString:
-                obj["value"] = v->String.ToString();
+                obj["value"] = v.String.Value is null
+                    ? string.Empty
+                    : MemoryProbe.TryReadCString((ulong)(nuint)v.String.Value, 512, out _) ?? "<unreadable>";
                 break;
             case AtkValueType.WideString:
-                obj["value"] = Marshal.PtrToStringUni((IntPtr)v->WideString) ?? string.Empty;
+                obj["value"] = v.WideString is null
+                    ? string.Empty
+                    : ReadGuardedWideString((ulong)(nuint)v.WideString);
                 break;
             case AtkValueType.Vector:
             case AtkValueType.ManagedVector:
-                obj["value"] = v->Vector is not null
-                    ? $"vector@{(IntPtr)v->Vector:X}"
+                obj["value"] = v.Vector is not null
+                    ? $"vector@{(IntPtr)v.Vector:X}"
                     : "null";
                 break;
             case AtkValueType.Pointer:
             case AtkValueType.AtkValues:
-                obj["value"] = $"0x{(IntPtr)v->Pointer:X}";
+                obj["value"] = $"0x{(IntPtr)v.Pointer:X}";
                 break;
             default:
                 obj["value"] = $"unknown(0x{(uint)type:X})";
