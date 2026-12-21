@@ -22,8 +22,7 @@ internal static class ChatTools
         registry.Add(
             "send_chat",
             "Send chat",
-            "Sends a chat message through the chat box. Channels: say, yell, shout, party, alliance, " +
-            "fc, tell (requires target), echo. Leading-slash text is refused: use slash_command for commands. Messages over 500 UTF-8 bytes are refused.",
+            "Send ordinary chat (say/yell/shout/party/alliance/fc/tell/echo). Refuses leading '/' (use slash_command) and messages over 500 UTF-8 bytes.",
             Json.Schema(
                 ("message", "string", "Message body", true),
                 ("channel", "string", "say/yell/shout/party/alliance/fc/tell/echo (default say)", false),
@@ -34,9 +33,7 @@ internal static class ChatTools
         registry.AddAsync(
             "manage_plugin",
             "Manage plugin",
-            "Loads a development plugin with verified state; other actions dispatch legacy chat commands and only confirm dispatch, not completion. action: load (needs " +
-            "filePath), unload (needs pluginName), reload (needs both), all (reload every plugin). " +
-            "Reloading this plugin would sever the MCP session, so it is refused.",
+            "Legacy plugin lifecycle helper: load verifies a dev plugin; unload/reload/all dispatch chat commands (refuses reloading MCP host).",
             Json.SchemaWithEnum(
                 "action",
                 new[] { "load", "unload", "reload", "all" },
@@ -58,9 +55,7 @@ internal static class ChatTools
         registry.Add(
             "slash_command",
             "Run slash command",
-            "Runs any game or plugin slash command exactly as if it had been typed into the chat box, " +
-            "e.g. /duty finder, /target, /pcmd move, /vnav moveto. Use send_chat for ordinary chat and " +
-            "this for commands. The leading slash is required.",
+            "Execute a game or plugin slash command starting with '/' (use send_chat for ordinary chat).",
             Json.Schema(
                 ("command", "string", "The full command line, starting with '/'", true)),
             args => SlashCommand(svc, args),

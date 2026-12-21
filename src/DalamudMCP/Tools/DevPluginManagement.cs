@@ -20,33 +20,25 @@ internal static partial class DevPluginTools
     private static void RegisterManagement(ToolRegistry registry, GameServices svc)
     {
         registry.Add("list_dev_plugins", "List local development plugins",
-            "Read-only paginated inventory of developer plugins in Dalamud's installer and explicitly configured absolute DLL locations, including missing DLLs. " +
-            "Returns exact filePath, current lifecycle, startOnBoot, autoReload, notifyForErrors and location flags. " +
-            "Duplicate internal names are allowed; use the exact DLL path for management. Other configured location kinds are counted separately, not scanned. No plugin is loaded or rescanned.",
+            "List registered dev plugins and explicit absolute DLL load locations (including missing DLLs) with exact filePath and settings.",
             Json.Schema(("query", "string", "Optional name or path substring, at most 128 characters.", false),
                 ("cursor", "integer", "Offset from the previous page, default 0.", false),
                 ("limit", "integer", "Page size 1-100, default 50.", false)),
             args => ListDevelopment(Manager(), Configuration(), args));
         registry.Add("set_dev_plugin_settings", "Change one development plugin's settings",
-            "Sets only supplied startOnBoot, autoReload and notifyForErrors flags on the exact registered DLL through Dalamud, queues a configuration save and verifies the flags. " +
-            "Does not load, unload or reload the plugin. Refuses the MCP host, ambiguous paths and lifecycle transitions. Inspect list_dev_plugins first.",
+            "Update only supplied startOnBoot, autoReload, or notifyForErrors flags for an exact dev DLL without loading/unloading it (refuses MCP host).",
             Json.Schema(("filePath", "string", "Exact absolute DLL path from list_dev_plugins.", true),
                 ("startOnBoot", "boolean", "Load this developer plugin when Dalamud starts.", false),
                 ("autoReload", "boolean", "Reload on DLL changes.", false),
                 ("notifyForErrors", "boolean", "Show notifications for this plugin's errors.", false)),
             args => SetDevelopmentSettings(svc, args), mutating: true);
         registry.AddAsync("unload_dev_plugin", "Unload one development plugin",
-            "Unloads the exact registered developer DLL through Dalamud and verifies the resulting state. Preserves registration, files, configuration and watcher settings. " +
-            "An enabled watcher may reload it on a later file change. Refuses the MCP host, ambiguous paths and lifecycle transitions. " +
-            "status=timeout does not cancel a started lifecycle; inspect list_dev_plugins before retrying. Developer lifecycle mutations remain serialized until the underlying task ends.",
+            "Unload a registered dev plugin while preserving its registration, files, config, and watcher settings (refuses MCP host).",
             Json.Schema(("filePath", "string", "Exact absolute registered DLL path.", true),
                 ("timeoutMs", "integer", "Wait budget 1000-30000ms, default 15000.", false)),
             args => StopDevelopment(svc, args, remove: false), mutating: true);
         registry.AddAsync("remove_dev_plugin", "Remove one development DLL registration",
-            "Unloads and disposes one developer plugin, removes its exact explicit DLL load-location entry and current installer instance, then verifies both. " +
-            "Also supports a missing DLL with an explicit location. Never deletes DLLs, manifests or plugin configuration, and never changes a folder registration. " +
-            "Refuses the MCP host, ambiguous paths, lifecycle transitions and plugins without an exact explicit DLL location. " +
-            "Files left in Dalamud's default developer folder can be rediscovered on a later scan. status=timeout does not cancel an already-started lifecycle; inspect before retrying.",
+            "Unload a dev plugin and remove its exact explicit DLL load-location entry (never deletes files/config or folder locations; refuses MCP host).",
             Json.Schema(("filePath", "string", "Exact absolute DLL path with an explicit configured location.", true),
                 ("timeoutMs", "integer", "Wait budget 1000-30000ms, default 15000.", false)),
             args => StopDevelopment(svc, args, remove: true), mutating: true);

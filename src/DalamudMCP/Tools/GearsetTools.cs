@@ -46,28 +46,14 @@ internal static class GearsetTools
         registry.Add(
             "get_gearsets",
             "List gearsets",
-            "Lists the character's saved gearsets with gearset id, slot index, name, class/job row id and " +
-            "abbreviation, item level, linked glamour plate and the gearset flags the gearset list shows " +
-            "(missing main hand, missing gear). Marks the set the client currently has active and reports the " +
-            "current class/job, so an agent can pick the id to equip. Scans all 100 slots and checks Exists, " +
-            "including sparse IDs. The active row includes equipmentMatches for item IDs/HQ (null if unavailable). " +
-            "Read-only: it never equips a set.",
+            "List saved gearsets (scans all 100 slots) with ID, job, ilvl, glamour plate, missing-gear flags, and active equipmentMatches.",
             Json.Schema(),
             _ => GetGearsets(svc));
 
         registry.AddAsync(
             "equip_gearset",
             "Equip gearset (change job)",
-            "Equips a saved gearset, which changes the character to that gearset's class/job with its saved " +
-            "gear. Address the set with gearsetId from get_gearsets or by name; an exact (case-insensitive) " +
-            "name wins, a unique substring is accepted, and an ambiguous or unknown name is refused with the " +
-            "candidates listed. Validates the id, calls the client's EquipGearset and waits up to 3000ms for " +
-            "the gearset, job and equipped item IDs (including HQ) to match. Always reapplies the saved set, " +
-            "even if its index is already active; alreadyActive describes the prior index only. " +
-            "Confirmation does not compare materia, dyes or glamour. success=false with " +
-            "equipResultCode means the client refused (in combat, in a cutscene, during a duty or zone " +
-            "transition, or the set's gear is unavailable); equipResultCode 0 with success=false means the " +
-            "request was accepted but the switch was not observed in time.",
+            "Equip a saved gearset by gearsetId or unique name (always reapplies even if active) and confirm job and equipped item IDs/HQ within 3s.",
             Json.Schema(
                 ("gearsetId", "integer", "Gearset id from get_gearsets; takes precedence when both are given", false),
                 ("name", "string", "Gearset name; exact match preferred, otherwise a unique case-insensitive substring", false)),

@@ -25,53 +25,50 @@ internal sealed class PluginInstallerTools : IDisposable
         this.backend = backend;
         this.allowed = allowed;
         registry.Add("list_plugin_repositories", "List plugin repositories",
-            "Reads configured third-party repositories and effective runtime repositories, including refresh state, main/preset protection and whether configuration matches runtime. Does not refresh or edit. Follow nextCursor.",
+            "List configured third-party and effective runtime plugin repositories with refresh and protection status.",
             Json.Schema(("cursor", "integer", "Offset, default 0.", false), ("limit", "integer", "Page size 1-100, default 50.", false)),
             args => Page(backend.Repositories(), args, "repositories"));
         registry.Add("list_available_plugins", "Search installable plugins",
-            "Reads Dalamud's filtered available catalog without refreshing. Returns exact internalName, repositoryUrl, stable/testing versions and installed state for guarded install_plugin calls. A stale/failed repository is not proof a plugin is absent. Follow nextCursor.",
+            "Search Dalamud's cached available plugin catalog for exact internalName, repositoryUrl, and version.",
             Json.Schema(("query", "string", "Name/internal name substring, max 128 characters.", false),
                 ("repositoryUrl", "string", "Optional exact repository URL.", false),
                 ("cursor", "integer", "Offset, default 0.", false), ("limit", "integer", "Page size 1-100, default 50.", false)),
             args => Available(args));
         registry.AddAsync("add_plugin_repository", "Add a third-party plugin repository",
-            "Adds one HTTP(S) index URL, enabled by default, saves Dalamud configuration and refreshes repositories. Does not install plugins. Existing entries are refused. Returns an operationId; poll get_plugin_operation until terminal. Refresh failure does not roll back saved settings.",
+            "Add a third-party plugin repository URL, save config, and refresh. Poll operationId via get_plugin_operation.",
             Json.Schema(("url", "string", "Exact HTTP(S) plugin index URL, max 2048 characters; no credentials or fragment.", true),
                 ("enabled", "boolean", "Enable this repository, default true.", false)),
             args => Start("add_repository", new JObject { ["url"] = Url(args, "url"), ["enabled"] = Boolean(args, "enabled", true) }), mutating: true);
         registry.AddAsync("remove_plugin_repository", "Remove a third-party plugin repository",
-            "Removes one exact configured third-party URL, saves and refreshes repositories. Installed plugins and their configuration are preserved. Main and automatically enabled preset repositories are protected. Poll get_plugin_operation; refresh failure does not roll back saved settings.",
+            "Remove a configured third-party repository URL (preserves installed plugins/config; protects main/preset repos). Poll get_plugin_operation.",
             Json.Schema(("url", "string", "Exact configured repository URL.", true)),
             args => Start("remove_repository", new JObject { ["url"] = Url(args, "url") }), mutating: true);
         registry.AddAsync("set_plugin_repository_enabled", "Enable or disable a third-party repository",
-            "Sets one exact configured third-party repository's enabled flag, saves and refreshes repositories. Does not load, unload or uninstall its plugins. Main and automatically enabled preset repositories are protected. Poll get_plugin_operation.",
+            "Enable or disable a configured third-party repository (protects main/preset repos). Poll get_plugin_operation.",
             Json.Schema(("url", "string", "Exact configured repository URL.", true), ("enabled", "boolean", "Desired enabled state.", true)),
             args => Start("set_repository_enabled", new JObject { ["url"] = Url(args, "url"), ["enabled"] = Boolean(args, "enabled") }), mutating: true);
         registry.AddAsync("refresh_plugin_repositories", "Refresh plugin repositories",
-            "Refreshes the current repository configuration through Dalamud. No plugins are installed or updated. Poll get_plugin_operation; inspect per-repository refresh state, because a completed task can contain failed repositories.",
+            "Refresh Dalamud's plugin repositories without installing/updating plugins. Poll get_plugin_operation and check per-repo status.",
             Json.Schema(), _ => Start("refresh_repositories", new JObject()), mutating: true);
         registry.AddAsync("install_plugin", "Install one repository plugin",
-            "Installs and attempts to load one exact internalName/repositoryUrl/version from list_available_plugins through Dalamud. Stable by default; testing requires testing=true. Existing installations, safe mode, the MCP host, stale targets and unavailable sources are refused. Poll get_plugin_operation; installed and loaded are separate results. Never retries an installation automatically.",
+            "Install and load a plugin by exact internalName, repositoryUrl, and expectedVersion. Poll get_plugin_operation; check installed and loaded separately.",
             Json.Schema(("internalName", "string", "Exact internal name from list_available_plugins, max 128 characters.", true),
                 ("repositoryUrl", "string", "Exact source index URL from list_available_plugins.", true),
                 ("expectedVersion", "string", "Exact selected stable/testing version from list_available_plugins.", true),
                 ("testing", "boolean", "Use the testing version, default false.", false)),
             args => Start("install", PluginArguments(args, true)), mutating: true);
         registry.AddAsync("uninstall_plugin", "Uninstall one installed plugin",
-            "Unloads one exact internalName/version, schedules its files for Dalamud cleanup and removes it from the installed list. Preserves plugin configuration. No recursive file deletion. Refuses the MCP host, development plugins, ambiguous names and lifecycle transitions. Poll get_plugin_operation; deletionScheduled does not mean filesDeleted.",
+            "Unload and uninstall a plugin by exact internalName and expectedVersion (preserves config; refuses MCP host/dev plugins). deletionScheduled != filesDeleted.",
             Json.Schema(("internalName", "string", "Exact installed internal name from plugin_list.", true),
                 ("expectedVersion", "string", "Exact installed version from plugin_list/plugin_describe.", true)),
             args => Start("uninstall", PluginArguments(args, false)), mutating: true);
         registry.AddAsync("disable_repository_plugin", "Disable one repository-installed plugin",
-            "Disables one exact non-development internalName/version in its declaring Dalamud profiles, unloads that instance and verifies that no active profile wants it loaded. " +
-            "Preserves the online installation, files and plugin configuration, including when a same-name developer instance exists. " +
-            "Use before loading a same-name local DLL. Refuses the MCP host, ambiguous online installations, profile/lifecycle transitions and stale versions. " +
-            "Returns operationId; poll get_plugin_operation to terminal and require stateVerified before local loading.",
+            "Disable and unload a repository plugin while keeping its files/config (use before loading a same-name local DLL). Poll get_plugin_operation and require stateVerified=true.",
             Json.Schema(("internalName", "string", "Exact repository-installed internal name from plugin_list, with isDev=false.", true),
                 ("expectedVersion", "string", "Exact installed online version from runtime discovery.", true)),
             args => Start("disable", PluginArguments(args, false)), mutating: true);
         registry.Add("get_plugin_operation", "Read a plugin installer operation",
-            "Reads one operation by operationId, or the newest operation when omitted. status=running/succeeded/failed; terminal is authoritative for this task, not for arbitrary later changes. History is bounded to 20 operations and lost on MCP host reload. No cancellation: an already-started Dalamud task may finish after mutation access is disabled. Do not repeat a nonterminal operation.",
+            "Read status of an installer operation (or newest if omitted). History keeps 20 entries in memory; running tasks cannot be cancelled.",
             Json.Schema(("operationId", "string", "Returned operation ID; omitted selects newest.", false)),
             args => Operation(args.Value<string>("operationId")));
     }

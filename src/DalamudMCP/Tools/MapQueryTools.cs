@@ -17,8 +17,7 @@ internal static class MapQueryTools
             ("mapId", "integer", "Exact Excel Map row ID; offsets come from that row, not the sign-flipped native agent.", true),
             ("position", "object", "world: x,z and optional height y. map/texture: x,y; height remains unknown. Texture is 2048x2048 pixels.", true));
         registry.Add("convert_map_coordinates", "Convert world, map display and texture coordinates",
-            "Read-only conversion using the installed SDK MapUtil and one explicit Map row. Returns all three coordinate spaces. " +
-            "Does not round/truncate display coordinates, infer a floor or invent height. Raw AgentMap marker coordinates are not texture pixels. No UI or movement.",
+            "Convert coordinates between world, map display, and 2048px texture spaces for one Map row (height stays unknown for map/texture input).",
             convert, args =>
             {
                 var map = Parameters(svc, ReadOnlyArguments.UInt(args,"mapId")) ?? throw new ToolException("Map row not found");
@@ -28,13 +27,10 @@ internal static class MapQueryTools
                 result["available"] = true; return result;
             });
         registry.Add("get_map_flags", "Read current native map flags",
-            "Reads a bounded copy of the live map flag array. Returns map/territory IDs, world X/Z, unknown height, and map-display coordinates " +
-            "from the exact Excel Map row. Empty flags are a known empty array only when the agent/count is readable. Does not set/open/click a flag.",
+            "Read live map flags with territory/map IDs, world X/Z (unknown height), and display coordinates.",
             Json.Schema(), _ => Flags(svc));
         registry.Add("find_nearest_aetheryte", "Find nearby static aetheryte locations",
-            "Ranks same-territory aetherytes by planar world X/Z distance, not route length. Uses Level coordinates with a bounded MapMarker texture fallback. " +
-            "Defaults to primary teleport crystals; includeAethernet adds shards with explicitly unknown unlock state. " +
-            "unlockedOnly defaults false; filtering requires a populated live teleport list and excludes unknown shard unlocks. No teleport, cost or movement.",
+            "Rank same-territory aetherytes by planar X/Z distance (not route length). Shard unlocks remain unknown.",
             Json.Schema(("territoryId","integer","Explicit territory; otherwise current logged-in territory.",false),
                 ("position","object","World x,z and optional height y; otherwise local player's position in the current territory.",false),
                 ("includeAethernet","boolean","Include aethernet shards (default false). Their individual unlock state is unknown.",false),

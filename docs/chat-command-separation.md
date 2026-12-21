@@ -1,7 +1,7 @@
 # Chat and command separation
 
-Use `slash_command` for game and plugin commands. `send_chat` prefixes the requested channel, so a slash command in its body would otherwise be broadcast as ordinary text. It now refuses leading-slash text (including leading whitespace) and line breaks/NUL before invoking native chat delivery. It does not silently reroute or execute rejected text.
+Use `slash_command` for game and plugin commands. `send_chat` prefixes the requested channel, so it rejects leading-slash text (including after leading whitespace), line breaks, and NUL before native delivery without rerouting or executing the text.
 
-游戏或插件命令必须使用 `slash_command`。`send_chat` 会添加聊天频道前缀，因此不能用来执行命令；工具现在拒绝以斜杠开头的内容及换行/NUL，避免将测试命令广播到频道。
+游戏或插件命令必须使用 `slash_command`。`send_chat` 会添加频道前缀，因此在原生发送前拒绝以斜杠开头的内容（含前导空白）、换行及 NUL，且不会静默改路由或执行。
 
-Offline regression: `dotnet run --project tests/ChatInputTest` loads the built implementation and tests the validation without dispatching input. Live refusal can safely be verified with an example command passed to send_chat; the response must be an error naming slash_command.
+Verification: `dotnet run --project tests/ChatInputTest` tests validation offline without dispatching input.

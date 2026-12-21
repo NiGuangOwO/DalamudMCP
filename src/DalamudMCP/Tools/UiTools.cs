@@ -123,13 +123,7 @@ internal static class UiTools
         registry.Add(
             "open_addon",
             "Open an addon (UI window)",
-            "Opens one of the game's addon (UI window) surfaces the way its own keyboard shortcut " +
-            "would: through the FFXIVClientStructs agent layer (AgentInterface.Show). Bounded to an " +
-            "allowlist of standalone-openable system windows; anything that must be opened from a " +
-            "parent context is refused by design. Inventory uses UIModule.OpenInventory and reports its actual " +
-            "immediate open state; other agents still report dispatch only. This is a mutating tool: it is hidden from " +
-            "tools/list and refused by tools/call while the plugin's allow-mutating-tools switch " +
-            "is off.",
+            "Open an allowlisted system addon via AgentInterface.Show (Inventory uses UIModule.OpenInventory and reads back open state).",
             Json.SchemaWithEnum(
                 "addon",
                 names,
@@ -141,12 +135,7 @@ internal static class UiTools
         registry.Add(
             "close_addon",
             "Close an addon (UI window)",
-            "Closes one of the game's addon (UI window) surfaces through the agent layer " +
-            "(AgentInterface.Hide), the same path the game's own close action takes. Accepts the " +
-            "same allowlist names as open_addon. Inventory uses UIModule.CloseInventory and reads back actual state. " +
-            "This is a mutating tool: it is hidden from " +
-            "tools/list and refused by tools/call while the plugin's allow-mutating-tools switch " +
-            "is off.",
+            "Close an allowlisted system addon via AgentInterface.Hide (Inventory uses UIModule.CloseInventory and reads back state).",
             Json.SchemaWithEnum(
                 "addon",
                 names,
@@ -158,17 +147,14 @@ internal static class UiTools
         registry.Add(
             "get_addon_state",
             "Get addon (UI window) state",
-            "Reports which of the allowlisted addon surfaces the agent layer currently considers " +
-            "active, keyed by the same names open_addon accepts. Inventory uses the actual UIModule bag-window " +
-            "state because its persistent agent can remain active with no bag window. Unknown inventory state " +
-            "is listed in unknown, never silently treated as inactive. Read-only.",
+            "Report active state for allowlisted system addons (Inventory reads actual UIModule bag-window state).",
             Json.Schema(),
             _ => AddonState());
 
         registry.Add(
             "list_loaded_addons",
             "Discover loaded native UI windows",
-            "Lists exact internal names and ids from the native loaded-addon list, including minigames outside the open_addon allowlist. Read-only; use returned names with list_addon_elements or get_addon_node_snapshot. Bounded to the native list capacity.",
+            "List exact names and IDs of loaded native addons, including windows outside the open_addon allowlist.",
             Json.Schema(
                 ("nameContains", "string", "Optional case-insensitive internal-name substring.", false),
                 ("visibleOnly", "boolean", "Only return visible windows (default true).", false),
@@ -178,26 +164,14 @@ internal static class UiTools
         registry.Add(
             "list_addon_elements",
             "List addon (UI window) elements",
-            "Read nodes in any loaded native addon; discover exact names with list_loaded_addons. " +
-            "For UI text use read_addon_text; use this tool when controls, labels, visibility or geometry are needed. " +
-            "For ordinary lookup use label/componentType filters and detail=compact. Copy nodeId and " +
-            "componentPath to click_addon_element or get_addon_node_snapshot; IDs alone can repeat. " +
-            "Filters run before the result limit. truncated/scanIncomplete mean absence or uniqueness " +
-            "cannot be established. visible includes addon, parent and component-scope visibility; full detail " +
-            "also reports selfVisible. Unreadable/cyclic ancestry returns visible=null and scanIncomplete=true. " +
-            "visibleOnly skips known-hidden component subtrees; root ULD arrays support up to4096 entries within the same4096-node total scan budget. " +
-            "Full detail and unfiltered behavior remain the default. Read-only.",
+            "List nodes in any loaded native addon (use read_addon_text for text). Prefer label/componentType filters, visibleOnly, and detail=compact; copy nodeId + componentPath to follow-up tools. visible includes ancestors/component scopes (full detail also exposes selfVisible).",
             ElementQuerySchema(),
             args => ListAddonElements(args));
 
         registry.Add(
             "read_addon_text",
             "Read text from an addon (UI window)",
-            "Preferred read-only text path for native UI. Reads visible Text/Button/List labels from the " +
-            "addon node tree and string-valued AtkValue entries in one bounded result. Use this to read " +
-            "native UI text. This does not OCR textured text. visibleOnly defaults true. Node text keeps " +
-            "nodeId/componentPath for follow-up; values keep their AtkValue index. truncated or scanIncomplete " +
-            "means text coverage is incomplete.",
+            "Use this to read native UI text: returns visible Text/Button/List labels and string-valued AtkValue entries in one bounded call (no OCR). Keeps nodeId/componentPath and AtkValue index for follow-up.",
             AddonTextSchema(),
             args => ReadAddonText(args));
 
@@ -211,13 +185,7 @@ internal static class UiTools
         registry.Add(
             "click_addon_element",
             "Click an addon (UI window) element",
-            "Dispatches one UI event (default: left click) at a node through the loaded addon's own vtable. " +
-            "Discover the actual event type and node first; component-owned controls may require typed tools. " +
-            "Automatic discovery preserves exact registered parameter zero and refuses conflicting exact parameters. " +
-            "Legacy fallback remains only when the requested event type is absent. For list components " +
-            "you may pass 'index' to click a list item directly. CheckBox controls require set_addon_checkbox with an explicit checked state. This is a mutating tool: it " +
-            "is hidden from tools/list and refused by tools/call while the plugin's " +
-            "allow-mutating-tools switch is off.",
+            "Dispatch one UI event at a node via the addon's vtable (or click a list item by index). Discover nodeId/componentPath and event type first; CheckBox controls require set_addon_checkbox.",
             Json.Schema(
                 ("addon", "string", "Addon name to click inside (same names open_addon accepts)", false),
                 ("addonId", "integer", "Raw AtkUnitBase id of the addon to click inside (overrides addon)", false),
@@ -233,11 +201,7 @@ internal static class UiTools
         registry.Add(
             "get_addon_strings",
             "Read an addon (UI window)'s value table",
-            "Reports the string and scalar values an addon currently carries in its AtkValue " +
-            "table — the text a menu, dialog or list is displaying right now. Use read_addon_text " +
-            "for a concise combined node/AtkValue text view. Each entry is " +
-            "index, type and decoded value; control characters are escaped so the raw payload " +
-            "is visible. Pass 'addon' or 'addonId'. Read-only.",
+            "Read raw AtkValue entries (index, type, value) from a loaded addon. Prefer read_addon_text for ordinary UI text.",
             Json.Schema(
                 ("addon", "string", "Addon name to read (same names open_addon accepts)", false),
                 ("addonId", "integer", "Raw AtkUnitBase id to read (overrides addon)", false),
@@ -248,13 +212,7 @@ internal static class UiTools
         registry.AddAsync(
             "select_addon_menu_item",
             "Select an item in an addon (UI window) menu",
-            "Selects an entry in SelectString or SelectIconString by normalized label or zero-based menu ordinal. " +
-            "Reads guarded native popup entries and sends ListItemClick through the list. Use dryRun to inspect the selected entry. " +
-            "SelectIconString may wait up to four framework ticks for selection layout to settle before clicking. " +
-            "Other layouts require their own native adapter or an observed fire_addon_callback contract; AtkValue indices are not menu ordinals. " +
-            "Ambiguous labels are refused even with containsMatch. A dispatched input is not proof of transition. This is a " +
-            "mutating tool: it is hidden from tools/list and refused by tools/call while the " +
-            "plugin's allow-mutating-tools switch is off.",
+            "Select an entry in SelectString or SelectIconString by label or zero-based menu ordinal (not AtkValue index). Refuses ambiguous labels; use dryRun to preview.",
             Json.Schema(
                 ("addon", "string", "Exact loaded SelectString or SelectIconString name; alternatively supply addonId", false),
                 ("addonId", "integer", "Observed loaded addon ID; if addon is also supplied both must match", false),
@@ -270,10 +228,7 @@ internal static class UiTools
         registry.Add(
             "probe_receive_event_enable",
             "Hook one addon's ReceiveEvent (diagnostic)",
-            "Temporary diagnostic: swaps the ReceiveEvent vtable slot of one loaded addon so " +
-            "every UI event it receives (real mouse clicks and synthetic dispatches alike) is " +
-            "captured before being forwarded. Pass 'addon' (any loaded addon name) or 'addonId'. " +
-            "Use probe_receive_event_dump to read captures. Mutating.",
+            "Diagnostic: hook one loaded addon's ReceiveEvent vtable slot to capture incoming UI events. Read with probe_receive_event_dump; remove with probe_receive_event_disable.",
             Json.Schema(
                 ("addon", "string", "Addon name to hook (raw loaded addon name, e.g. Currency)", false),
                 ("addonId", "integer", "Raw AtkUnitBase id of the addon to hook (overrides addon)", false)),
@@ -283,8 +238,7 @@ internal static class UiTools
         registry.Add(
             "probe_receive_event_disable",
             "Unhook the ReceiveEvent probe (diagnostic)",
-            "Restores the ReceiveEvent vtable slot captured by probe_receive_event_enable. " +
-            "Mutating.",
+            "Restore the ReceiveEvent vtable slot hooked by probe_receive_event_enable.",
             Json.Schema(),
             _ => AtkEventProbe.Disable(),
             mutating: true);
@@ -292,11 +246,7 @@ internal static class UiTools
         registry.Add(
             "probe_receive_event_enable_listener",
             "Hook one node's registered listener ReceiveEvent (diagnostic)",
-            "Resolves the addon and node, then hooks the node's FIRST registered listener's " +
-            "ReceiveEvent vtable slot. Real component clicks land on node-registered listeners " +
-            "rather than the addon's own slot, so this captures what a real click delivers. " +
-            "Pass 'addon' (raw loaded addon name) or 'addonId', plus 'nodeId'. Use " +
-            "probe_receive_event_dump to read captures. Mutating.",
+            "Diagnostic: hook a node's first registered listener ReceiveEvent vtable slot (where real component clicks land). Read with probe_receive_event_dump.",
             Json.Schema(
                 ("addon", "string", "Addon name to hook (raw loaded addon name, e.g. Currency)", false),
                 ("addonId", "integer", "Raw AtkUnitBase id of the addon to hook (overrides addon)", false),
@@ -307,9 +257,7 @@ internal static class UiTools
         registry.Add(
             "probe_receive_event_dump",
             "Dump captured ReceiveEvent calls (diagnostic)",
-            "Returns every ReceiveEvent invocation captured since the hook was enabled: event " +
-            "type, param, and the raw event / event-data buffers decoded at their FCS offsets. " +
-            "Read-only.",
+            "Return ReceiveEvent calls captured since the probe was enabled.",
             Json.Schema(),
             _ => AtkEventProbe.Dump());
 
@@ -319,12 +267,7 @@ internal static class UiTools
         registry.Add(
             "probe_callback_enable",
             "Hook the global FireCallback (diagnostic)",
-            "Temporary diagnostic: installs a global hook on AtkUnitBase.FireCallback so every " +
-            "addon callback the game performs is recorded with its decoded AtkValue[] " +
-            "arguments — the same data SimpleTweaks' Addon Logging → Callbacks shows. Real UI " +
-            "interactions (button clicks, list picks) funnel into these callbacks, so the " +
-            "capture tells an agent exactly which (addon, values) payload reproduces an " +
-            "action. Use probe_callback_dump to read captures. Mutating.",
+            "Diagnostic: install a global hook on AtkUnitBase.FireCallback to record addon callbacks with decoded AtkValue[] args. Read with probe_callback_dump; remove with probe_callback_disable.",
             Json.Schema(),
             _ => CallbackProbe.Enable(),
             mutating: true);
@@ -332,7 +275,7 @@ internal static class UiTools
         registry.Add(
             "probe_callback_disable",
             "Unhook the FireCallback probe (diagnostic)",
-            "Removes the global FireCallback hook installed by probe_callback_enable. Mutating.",
+            "Remove the global FireCallback hook installed by probe_callback_enable.",
             Json.Schema(),
             _ => CallbackProbe.Disable(),
             mutating: true);
@@ -340,9 +283,7 @@ internal static class UiTools
         registry.Add(
             "probe_callback_dump",
             "Dump captured FireCallback calls (diagnostic)",
-            "Returns every addon callback captured since probe_callback_enable: addon name, " +
-            "value count, each AtkValue decoded by type (Int/UInt/Bool/String/...), the " +
-            "close/update-visibility flag, and the return value. Read-only.",
+            "Return FireCallback invocations captured since probe_callback_enable.",
             Json.Schema(),
             _ => CallbackProbe.Dump());
     }

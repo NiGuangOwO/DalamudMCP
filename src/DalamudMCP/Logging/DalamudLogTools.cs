@@ -8,11 +8,7 @@ internal static class DalamudLogTools
 {
     public static void Register(ToolRegistry registry, DalamudLogHub hub) => registry.Add(
         "get_dalamud_log", "Get Dalamud runtime log",
-        "Reads Dalamud and plugin runtime logs captured since this plugin loaded, oldest first. " +
-        "Read-only; works while logged out. Poll with returned streamId and nextAfterId as afterId; " +
-        "do not use lastId as the pagination cursor. Check hasMore and historyLost. " +
-        "Retains 1000 entries; count 1-200 (default 100), response limited to 64000 JSON characters plus metadata. " +
-        "Messages/exceptions are each clipped to 4096 characters. No historical file logs or events suppressed by Dalamud's logging level.",
+        "Read Dalamud/plugin logs captured since plugin load (works while logged out; retains 1000 entries). Poll with streamId and nextAfterId as afterId.",
         Json.Schema(
             ("count", "integer", "Maximum entries, 1-200 (default 100)", false),
             ("minLevel", "string", "Verbose, Debug, Information, Warning, Error or Fatal (default Verbose)", false),

@@ -35,15 +35,7 @@ internal sealed class ScreenshotTools : IDisposable
         session = new ScreenshotSession(CaptureFrameAsync);
         ui.Draw += ObserveViewport;
         registry.AddAsync("capture_game_screenshot", "Capture game screenshot",
-            "Use only when visual pixels are required. For readable native UI text, call read_addon_text first; " +
-            "do not screenshot merely to OCR ordinary addon labels, dialogs or lists. " +
-            "Captures only the game window with Windows Graphics Capture in a separate process. " +
-            "Use area=client (default) for client pixels or area=window to include the visible frame. " +
-            "The game must be restored and capturable. There is no desktop fallback, window activation or game texture readback. " +
-            "Plugin UI drawn into the game window is included and cannot be excluded. Windows may show its capture border. " +
-            "Only allowCached=true permits a matching bounded-age previous screenshot, explicitly marked cached with ageMs. " +
-            "Returns native MCP image content by default; imageContent=false opts into imageBase64 text. " +
-            "includeImage=false with save=true returns metadata/path only. Saved files expire on a later save.",
+            "Capture the restored game window via Windows Graphics Capture in a separate process (includes overlays; no desktop fallback). Use read_addon_text for ordinary UI text.",
             Json.SchemaWithEnum("area", new[] { "client", "window" }, "client=client area, window=visible window frame (default client)", false,
                 ("save", "boolean", "Also save a PNG in the plugin captures folder (default false)", false),
                 ("ttlSeconds", "integer", "Saved-file lifetime, 60-86400 seconds (default 600)", false),

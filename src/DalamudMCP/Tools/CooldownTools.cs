@@ -36,11 +36,7 @@ internal static unsafe class CooldownTools
         registry.Add(
             "get_cooldowns",
             "Get cooldowns",
-            "Lists the current job's abilities with an active recharge, including inherited class and role actions. " +
-            "remainingSeconds is the time until a charge is available (zero if one remains); " +
-            "nextChargeInSeconds and fullRechargeSeconds distinguish the next charge from full recovery. " +
-            "cooldownReady only describes cooldown/charges, not resources, targets or other use conditions. " +
-            "totalRecastSeconds is one charge's recharge interval. Uses effective level; GCD-only actions are omitted. Read-only.",
+            "List current job, inherited class, and role actions with active recharge (excludes GCD-only; distinguishes nextChargeInSeconds vs fullRechargeSeconds).",
             Json.Schema(),
             _ => GetCooldowns(svc));
     }

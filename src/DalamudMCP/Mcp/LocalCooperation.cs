@@ -19,8 +19,7 @@ internal static class LocalCooperation
     {
         var active = 0;
         registry.AddAsync("list_local_clients", "Discover local game clients",
-            "Read the running DalamudMCP instances registered by this Windows user. Verify each loopback listener and read its current character, position and zone. Use its listener instanceId together with the exact character contentId for a cooperative workflow. " +
-            "An instance changes identity when its listener restarts. Clients with a different bearer token are reported as unavailable.",
+            "List running DalamudMCP instances for this Windows user with listener instanceId, character contentId, position, and zone.",
             Json.Schema(("offset", "integer", "Next offset from the previous page (default 0)", false),
                 ("limit", "integer", "Maximum listeners to verify on this page, 1 to 16 (default 16)", false)),
             async args => await Discover(args, token(), lifetime, directory).ConfigureAwait(false));
@@ -43,10 +42,7 @@ internal static class LocalCooperation
         schema["properties"]!["targets"]!["minItems"] = 1;
         schema["properties"]!["targets"]!["maxItems"] = 8;
         registry.AddAsync("move_local_clients_and_wait", "Move local clients and verify every arrival",
-            "Preflight every explicitly selected character and destination before starting any movement. " +
-            "Multiple participants must be in the same local party, world and territory instance. " +
-            "Runs controlled Navex or vnavmesh travel in parallel through each client's move_and_wait workflow. " +
-            "Every participant must allow mutating tools. Defaults to dry-run. Review per-client results and do not replay an ambiguous submission.",
+            "Preflight and move 1-8 local party clients in parallel to world positions via Navex/vnavmesh (defaults dryRun=true; requires same world/instance).",
             schema, async args =>
             {
                 if (Interlocked.CompareExchange(ref active, 1, 0) != 0)

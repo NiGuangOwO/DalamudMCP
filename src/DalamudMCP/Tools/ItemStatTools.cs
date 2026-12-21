@@ -11,9 +11,7 @@ internal static class ItemStatTools
 {
     internal static void Register(ToolRegistry registry,GameServices svc) => registry.Add(
         "get_item_stat_breakdown","Read equipment base, HQ, materia and stat-cap components",
-        "Read-only unsynced equipment statistics. Choose an unmelded item template by itemId/isHq OR a live physical container/slot/expectedItemId. " +
-        "Live reads preserve all five materia slots, including holes. Returns base/HQ contributions, role/slot-adjusted caps, effective materia and overflow. " +
-        "Missing caps/materia remain unknown. Does not compute the active character panel, sync, relic allocations, durability, special bonuses, food or job traits.",
+        "Compute unsynced base/HQ/materia/cap stat breakdown for an unmelded template (itemId/isHq) or live slot (container/slot/expectedItemId).",
         Json.Schema(("itemId","integer","Unmelded template base or HQ-encoded item ID; excludes live slot arguments.",false),
             ("isHq","boolean","Template quality; HQ-encoded IDs imply true. Defaults false for base IDs.",false),
             ("container","string","Live carried/equipped/armoury native container from inventory discovery; no retainer/cache reads.",false),

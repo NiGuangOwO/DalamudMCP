@@ -17,10 +17,7 @@ internal static class ChatLogTools
         registry.Add(
             "get_chat_log",
             "Get chat log",
-            "Returns chat lines captured since the plugin loaded, oldest first. Filter by chat type " +
-            "(the XivChatType name, e.g. Say, Party, TellIncoming), sender, or a message substring. " +
-            "Pass afterId from a previous reply to fetch only newer lines; the reply's lastId is the " +
-            "cursor for the next call.",
+            "Read buffered game chat lines since plugin load (oldest first); poll with lastId as afterId.",
             Json.Schema(
                 ("count", "integer", "Max lines to return (1-500, default 100)", false),
                 ("chatType", "string", "Optional: only this chat type, e.g. Say or Party", false),

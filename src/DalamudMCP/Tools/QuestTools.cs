@@ -28,9 +28,7 @@ internal static unsafe class QuestTools
         registry.Add(
             "get_quest_status",
             "Get quest status",
-            "Reports whether one quest is accepted or complete and which sequence step it is on, " +
-            "looked up by quest id or by (partial) name. Searches every installed client language, " +
-            "so a quest can be found by its English name even on a non-English client.",
+            "Check accepted/completed state and sequence step for a quest by ID or partial name (searches all client languages).",
             Json.Schema(
                 ("questId", "integer", "Quest row id (alternative to query)", false),
                 ("query", "string", "Quest name, or part of it (alternative to questId)", false),
@@ -40,8 +38,7 @@ internal static unsafe class QuestTools
         registry.Add(
             "get_available_quests",
             "Get available quests",
-            "Lists quests that are currently offered in the world but not yet accepted, with the " +
-            "map marker position, level and objective id. Use nameContains to narrow a busy zone.",
+            "List currently offered (unaccepted) quests with map marker position, level, and objective ID.",
             Json.Schema(
                 ("nameContains", "string", "Only report quests whose name contains this text", false),
                 ("maxResults", "integer", "How many quests to report, 1-20 (default 8)", false)),

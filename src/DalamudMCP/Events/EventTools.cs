@@ -19,10 +19,7 @@ internal static class EventTools
         registry.Add(
             "query_events",
             "Query events",
-            "Returns recently recorded game events (newest first). Event types: hp_change, mp_change, " +
-            "gp_change, player_move, job_change, target_change, focus_target_change, target_hp_change, " +
-            "combat_damage, combat_start, combat_end, map_change, mount_change, duty_update, fate_update, " +
-            "nearby_enemy, nearby_player.",
+            "Query recent game events (newest first): hp/mp/gp/job/move/target/combat/map/mount/duty/fate/nearby changes.",
             Json.Schema(
                 ("types", "array of string", "Optional filter: only these event types", false),
                 ("count", "integer", "Max events to return (1-500, default 50)", false),
@@ -33,9 +30,7 @@ internal static class EventTools
         registry.Add(
             "configure_event_collection",
             "Configure event collection",
-            "Changes what the event collector records. Categories: playerStats[hp,mp,gp,job,position], " +
-            "targetStats[hp,type,targetChange], objectTypes[enemy], combatEvents[damage,startEnd], " +
-            "systemEvents[duty,fate]. objectRange/nearbyPlayerRange 0-200 (0 = off), throttleMs 50-60000.",
+            "Update which game event categories, scan ranges, and throttle interval the event collector records.",
             Json.Schema(
                 ("playerStats", "array of string", "Player state to watch", false),
                 ("targetStats", "array of string", "Target state to watch", false),
@@ -60,9 +55,7 @@ internal static class EventTools
         registry.AddAsync(
             "events_wait",
             "Wait for events",
-            "Blocks until a matching event is recorded, or the timeout elapses. Pass afterId from " +
-            "a previous query (its lastId) to wait for something newer. Returns the new events " +
-            "oldest first, plus timedOut=true when nothing arrived in time.",
+            "Wait until a matching event newer than afterId arrives or timeout elapses (returns oldest first).",
             Json.Schema(
                 ("afterId", "integer", "Only events newer than this cursor (default: the newest so far)", false),
                 ("types", "array of string", "Optional filter: only these event types", false),

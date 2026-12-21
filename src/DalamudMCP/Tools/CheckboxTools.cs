@@ -9,7 +9,7 @@ internal static unsafe class CheckboxTools
 {
     public static void Register(ToolRegistry registry) => registry.Add(
         "set_addon_checkbox", "Set a native addon checkbox",
-        "Reads a guarded native CheckBox and sets its checked state using the installed SDK, then sends its registered addon ButtonClick notification once. Idempotent: unchanged state sends no input. Only visible, enabled controls with matching ownership and an unambiguous addon listener are accepted. dryRun reports current state without input; expectedChecked optionally guards the observed prior state. Does not accept dialogs or press confirmation buttons.",
+        "Set a visible, enabled native CheckBox state and emit its addon ButtonClick notification once (idempotent; dryRun previews without input).",
         Json.Schema(
             ("addon", "string", "Exact loaded addon name.", true),
             ("nodeId", "integer", "Top-level CheckBox node id from list_addon_elements.", true),

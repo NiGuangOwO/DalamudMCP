@@ -45,10 +45,7 @@ internal static class MoveWorkflow
             ("y", "number", "World Y (height)", true), ("z", "number", "World Z", true));
         schema["properties"]!["expectedPartyContentIds"]!["items"] = new JObject { ["type"] = "string" };
         registry.AddAsync("move_and_wait", "Travel and verify arrival",
-            "One bounded Navex (preferred when ready) or vnavmesh route to a world point or an exact EventNpc. " +
-            "Prefers Mount Roulette and flight for longer trips where the client permits it; prefer_flight may use ground movement. " +
-            "Verifies distance to the original destination, reports stalls, and stops only its own route. " +
-            "NPC arrival normally requires dismount; this tool never targets or interacts. Does not travel between territories.",
+            "Move within the current territory via Navex/vnavmesh to a world point or EventNpc (prefers flight outdoors), verify arrival distance, and report stalls.",
             schema, async args =>
             {
                 var request = Request.Parse(args);

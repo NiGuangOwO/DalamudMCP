@@ -19,9 +19,7 @@ internal static unsafe class DropdownTools
         read["properties"]!["offset"] = new JObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 1024 };
         read["properties"]!["max"] = new JObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 100 };
         registry.Add("get_addon_dropdown", "Read a native dropdown's options",
-            "Reads an exactly scoped DropDownList's selected index, open/pending state and a bounded page of indexed labels. " +
-            "Supports at most 1024 options, including closed lists. Unknown labels remain null and scanIncomplete=true. " +
-            "No input or native function invocation. Recheck current options and identity before selecting.", read, args =>
+            "Read a DropDownList's selected index, open/pending state, and a page of indexed option labels (works when closed).", read, args =>
             {
                 var target = Resolve(args);
                 var result = ReadAt(target.Node, MapTools.Integer(args, "offset", 0, 0, 1024), MapTools.Integer(args, "max", 40, 1, 100));
@@ -33,9 +31,7 @@ internal static unsafe class DropdownTools
         openSchema["properties"]!["dryRun"] = new JObject { ["type"] = "boolean" };
         ((JArray)openSchema["required"]!).Add("open");
         registry.Add("set_addon_dropdown_open", "Open or close an observed native dropdown",
-            "Sets the owned dropdown checkbox and sends one uniquely registered ButtonClick to the owning dropdown component. " +
-            "No option selection. Guard with expectedOpen/expectedAddonId; dryRun validates without input. Pending transitions " +
-            "are refused. Re-query isOpen/pending and visible list before selecting an option.", openSchema, args =>
+            "Open or close a native DropDownList via its checkbox and registered ButtonClick (re-query settled state before selecting).", openSchema, args =>
             {
                 var desired = CheckboxTools.StrictBoolean(args, "open");
                 var expected = args["expectedOpen"] == null ? (bool?)null : CheckboxTools.StrictBoolean(args, "expectedOpen");
@@ -50,10 +46,7 @@ internal static unsafe class DropdownTools
         set["properties"]!["dryRun"] = new JObject { ["type"] = "boolean" };
         ((JArray)set["required"]!).Add("index"); ((JArray)set["required"]!).Add("expectedLabel");
         registry.Add("select_addon_dropdown_item", "Select an observed native dropdown option",
-            "Requires an open dropdown: select one indexed option through SDK SelectItem, then send one SDK list-item event to its uniquely registered owning dropdown. Requires an exact " +
-            "expectedLabel and optionally expectedIndex/expectedAddonId. Refuses disabled items, pending UI changes and invalid " +
-            "ownership. dryRun validates without selecting; identical selections send no input. Native selection readback does " +
-            "not prove surrounding addon behavior: verify the actual resulting map/settings/UI separately. No guessed callbacks.", set, args =>
+            "Select an option in an open native dropdown by index and exact expectedLabel.", set, args =>
             {
                 var index = MapTools.Integer(args, "index", -1, 0, 1023);
                 if (index < 0 || args["expectedLabel"]?.Type != JTokenType.String) throw new ToolException("index and string expectedLabel are required");

@@ -19,9 +19,7 @@ internal static class ObjectTools
         registry.Add(
             "get_game_objects",
             "Get game objects",
-            "Lists objects currently loaded in the game object table, including while logged out. " +
-            "Filter by objectKind or name substring. Distance fields and the optional maxDistance filter require a local player. " +
-            "Set detailed=false for a compact listing.",
+            "List objects in the game object table (works while logged out; distances require a local player).",
             Json.Schema(
                 ("objectKind", "string", "Filter to one ObjectKind, e.g. Pc, BattleNpc, EventNpc, Treasure", false),
                 ("nameContains", "string", "Only include objects whose name contains this text (case-insensitive)", false),
@@ -33,8 +31,7 @@ internal static class ObjectTools
         registry.Add(
             "find_game_object",
             "Find game object",
-            "Looks up a loaded object by entityId, gameObjectId, or exact name, including while logged out. " +
-            "Returns the best match plus any alternatives that share the name.",
+            "Look up a loaded game object by entityId, gameObjectId, or exact name (returns name alternatives).",
             Json.Schema(
                 ("entityId", "integer", "Entity id to look up", false),
                 ("gameObjectId", "integer", "Game object id to look up", false),
@@ -44,26 +41,21 @@ internal static class ObjectTools
         registry.Add(
             "get_party",
             "Get party",
-            "Reads the local party or all current cross-realm groups. scope=auto (default) uses the active cross-realm roster, " +
-            "otherwise the local IPartyList; local preserves the original party-only view. crossRealm explicitly queries the native proxy. " +
-            "Returns source, coverage, complete and native group/slot indices. Remote members without a live local object have unknown " +
-            "HP/MP/status/position, not fabricated zeros. Inactive proxy arrays are ignored. Same-world alliance groups and replay " +
-            "party inference are not expanded. Read crossRealm.unknown before assuming roster completeness.",
+            "Read the local party or cross-realm groups (scope=auto prefers active cross-realm). Remote fields without a live local object stay null; check complete and unknown.",
             Json.SchemaWithEnum("scope", new[] { "auto", "local", "crossRealm" }, "Roster source; defaults auto.", false),
             args => Party(svc, args));
 
         registry.Add(
             "get_targets",
             "Get targets",
-            "Your current hard target, focus target, soft target, mouseover target, and previous target.",
+            "Return current hard, focus, soft, mouseover, and previous targets.",
             Json.Schema(),
             _ => Targets(svc));
 
         registry.Add(
             "get_fates",
             "Get FATEs",
-            "Active FATEs in the current zone with level range, progress, time remaining, and position. " +
-            "Pass fateId to inspect a single FATE.",
+            "List active FATEs in the current zone (or inspect one by fateId).",
             Json.Schema(
                 ("fateId", "integer", "Optional: inspect one FATE by id", false)),
             args => Fates(svc, args));
@@ -71,8 +63,7 @@ internal static class ObjectTools
         registry.Add(
             "get_nearby_enemies",
             "Get nearby enemies",
-            "Battle NPCs within a radius, sorted by distance, with HP percentages and statuses. " +
-            "Convenience wrapper over get_game_objects for combat planning.",
+            "List alive Battle NPCs within a radius, sorted by distance.",
             Json.Schema(
                 ("radius", "number", "Search radius in yalms (default 30)", false),
                 ("max", "integer", "Maximum enemies to return (default 50)", false)),
@@ -81,8 +72,7 @@ internal static class ObjectTools
         registry.Add(
             "get_object_table_info",
             "Get object table info",
-            "Raw addresses and counts of the object table, plus the entry count per client object array. " +
-            "Use with read_memory to inspect unmanaged structures.",
+            "Return raw object-table addresses and per-array entry counts.",
             Json.Schema(),
             _ => ObjectTableInfo(svc));
     }

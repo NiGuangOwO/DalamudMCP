@@ -28,24 +28,14 @@ internal static partial class ImGuiInputTools
         registry.Add(
             "imgui_state",
             "Read Dear ImGui's input and focus state",
-            "Reports what Dear ImGui currently believes about the pointer and focus: frame count, " +
-            "display size, mouse position, per-button down state, the WantCaptureMouse / " +
-            "WantCaptureKeyboard / WantTextInput flags, and the hovered / active / nav window and " +
-            "id. This is the ground truth for the imgui_* injection tools: read it before and " +
-            "after a click to see exactly what changed. Read-only, and independent of which " +
-            "plugin owns the window. inputScheduler reports callback readiness, queue depth, owned key leases and last outcome; " +
-            "physicalCursor is the observed OS position. Input tools never warp it.",
+            "Return Dear ImGui pointer, focus, hovered/active/nav IDs, inputScheduler state, and physicalCursor.",
             Json.Schema(),
             _ => ImGuiState());
 
         registry.Add(
             "imgui_windows",
             "List Dear ImGui windows",
-            "Enumerates every Dear ImGui window in the process - Dalamud's, this plugin's, and " +
-            "every other installed plugin's - with its name, id, position, size, and its " +
-            "active / hidden / collapsed / focused flags. Coordinates are in the same space " +
-            "imgui_mouse_click accepts. Filter with 'contains' to match a name fragment. " +
-            "Read-only: it lists windows, it does not need to know who created them.",
+            "List Dear ImGui windows with ID, position, size, and active/hidden/collapsed/focused flags.",
             Json.Schema(
                 ("contains", "string", "Only report windows whose name contains this text (case-insensitive)", false),
                 ("onlyActive", "boolean", "Only report the active window and its focus order (default false)", false),
@@ -66,8 +56,7 @@ internal static partial class ImGuiInputTools
             new JObject { ["type"] = "integer", ["minimum"] = 50, ["maximum"] = 2000, ["default"] = 1000,
                 ["description"] = "Automatic release lease for down=true; never holds indefinitely" };
         registry.AddAsync("imgui_cancel_input", "Cancel ImGui input",
-            "Cancels queued and active ImGui input and releases only agent-owned keys/buttons. Never moves the system cursor. " +
-            "Inspect cleanupConfirmed; a stopped frame loop cannot confirm cleanup until frames resume.", Json.Schema(), _ => CancelAsync(), mutating: true);
+            "Cancel pending/active ImGui input and release agent-owned keys/buttons. Check cleanupConfirmed.", Json.Schema(), _ => CancelAsync(), mutating: true);
     }
 
     // ------------------------------------------------------------------
@@ -79,10 +68,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_mouse_move",
             "Move the ImGui pointer",
-            "Injects a pointer position into Dear ImGui and lets it settle for the requested " +
-            "number of frames, then reports what is hovered. Use this to aim before clicking, or " +
-            "with imgui_state to probe what sits at a coordinate. Use the coordinate space reported by imgui_windows. " +
-            "The OS cursor is never moved; human input cancels the job. Mutating: it synthesises input.",
+            "Move the virtual ImGui pointer to (x, y) and report hovered state (never moves OS cursor; preempted by user input).",
             Json.Schema(
                 ("x", "number", "Target X in ImGui coordinates", true),
                 ("y", "number", "Target Y in ImGui coordinates", true),
@@ -95,12 +81,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_mouse_click",
             "Click with the ImGui pointer",
-            "Injects a real press-and-release into Dear ImGui at a coordinate - optionally moving " +
-            "there first. The down and up are delivered on separate frames, so the click is not " +
-            "collapsed by ImGui's trickle queue. Reports the hovered window and id captured just " +
-            "before the press, and a full state snapshot afterwards, so the caller can see what " +
-            "was hit and what changed. Works on any ImGui window regardless of which plugin owns " +
-            "it. The OS cursor is never moved; human input cancels the job. Mutating: it synthesises input.",
+            "Click inside Dear ImGui using the virtual pointer (down/up on separate frames; never moves OS cursor).",
             Json.Schema(
                 ("x", "number", "X in ImGui coordinates (omit to click where the pointer already is)", false),
                 ("y", "number", "Y in ImGui coordinates (omit to click where the pointer already is)", false),
@@ -115,9 +96,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_mouse_scroll",
             "Scroll with the ImGui pointer",
-            "Injects a mouse wheel event into Dear ImGui, optionally moving the pointer to the " +
-            "widget to scroll first. Deltas are in ImGui wheel units (one notch is 1.0, the same " +
-            "value a real wheel reports). Mutating: it synthesises input.",
+            "Scroll the Dear ImGui mouse wheel (in wheel notches), optionally moving to (x, y) first.",
             Json.Schema(
                 ("x", "number", "X in ImGui coordinates to scroll at (omit to scroll in place)", false),
                 ("y", "number", "Y in ImGui coordinates to scroll at (omit to scroll in place)", false),
@@ -130,11 +109,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_key_press",
             "Press a key in Dear ImGui",
-            "Injects a complete key press into Dear ImGui, with optional Ctrl / Shift / Alt " +
-            "modifiers held across the same frames a real chord would span. The key is named with " +
-            "Dear ImGui's own key names (A, Enter, Escape, Tab, Delete, F1, LeftArrow, ...). Any " +
-            "ImGui window in the process sees this exactly as it would see the physical key. " +
-            "User activity cancels the job. The system cursor is never moved. Mutating: it synthesises input.",
+            "Send a Dear ImGui key press with optional Ctrl/Shift/Alt modifiers (preempted by user input).",
             Json.Schema(
                 ("key", "string", "Dear ImGui key name, e.g. Enter, Escape, A, F1, LeftArrow", true),
                 ("ctrl", "boolean", "Hold Ctrl for the press (default false)", false),
@@ -146,10 +121,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_key",
             "Set a raw ImGui key state",
-            "Injects an owned key down with a bounded lease (holdMs, default 1000, max 2000), or releases an agent-owned key. " +
-            "User activity, cancellation, gate closure or lease expiry releases ownership. The key is named " +
-            "with Dear ImGui's own key names. Send the matching up promptly. Mutating: it " +
-            "synthesises input.",
+            "Hold (with bounded holdMs lease) or release an agent-owned Dear ImGui key.",
             Json.Schema(
                 ("key", "string", "Dear ImGui key name, e.g. LeftCtrl, A, Enter", true),
                 ("down", "boolean", "True for key down, false for key up", true)),
@@ -159,10 +131,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_text",
             "Type text into Dear ImGui",
-            "Injects a string as character input into Dear ImGui, the same path the OS keyboard " +
-            "uses for text entry, so IME-free text - including CJK - reaches whatever ImGui input " +
-            "field has keyboard focus. Send it after click_focus / a click on the field. " +
-            "Mutating: it synthesises input.",
+            "Type UTF-8 text (including CJK) into the focused Dear ImGui input field.",
             Json.Schema(
                 ("text", "string", "Text to type", true),
                 ("charsPerFrame", "integer", $"Characters per frame (1-{TextCharsPerFrame}, default {TextCharsPerFrame})", false)),
@@ -172,13 +141,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_hover_grid",
             "Sweep the ImGui pointer over a grid",
-            "The generic way to discover what is inside an ImGui window without knowing which " +
-            "plugin drew it. Moves the pointer to every cell of a cols x rows grid covering the " +
-            "given rectangle, holding the position one frame and sampling the next, and returns " +
-            "for each cell whether it is inside a window and which id is hovered. A single call " +
-            "reconstructs the hit layout of any window - find the window rectangle with " +
-            "imgui_windows, sweep it, and the cells where the hovered window or id changes are " +
-            "the controls. rows=1 gives a horizontal scan line. Mutating: it synthesises input.",
+            "Sweep the virtual ImGui pointer across a grid to map hovered windows and IDs.",
             Json.Schema(
                 ("x0", "number", "Left edge of the rectangle, ImGui coordinates", true),
                 ("y0", "number", "Top edge of the rectangle, ImGui coordinates", true),
@@ -193,8 +156,7 @@ internal static partial class ImGuiInputTools
         registry.AddAsync(
             "imgui_wait",
             "Wait a number of ImGui frames",
-            "Idles for a number of frames, letting the client redraw and any animation, popup or " +
-            "layout change settle before the next observation. Read-only.",
+            "Wait a given number of Dear ImGui frames before the next read.",
             Json.Schema(
                 ("frames", "integer", "Frames to wait (1-600, default 30)", false)),
             args => RunAsync(Prepare(JobWait(args), args)));

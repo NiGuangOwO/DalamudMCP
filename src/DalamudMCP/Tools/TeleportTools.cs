@@ -21,9 +21,7 @@ internal static unsafe class TeleportTools
         registry.Add(
             "teleport_to_aetheryte",
             "Teleport to aetheryte",
-            "Teleports to an unlocked aetheryte by id or by name. Names are matched loosely: " +
-            "case, punctuation, and leading articles are ignored, and a bare zone name matches its " +
-            "main city aetheryte. Costs the same gil the in-game teleport menu would charge.",
+            "Teleport to an unlocked aetheryte by ID or loose name match (costs normal gil).",
             Json.Schema(
                 ("aetheryteId", "integer", "Aetheryte row id from get_aetherytes (alternative to name)", false),
                 ("name", "string", "Aetheryte or territory name, e.g. 'Limsa Lominsa' or 'Gridania'", false),

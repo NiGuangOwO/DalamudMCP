@@ -26,8 +26,7 @@ internal static class MovementTools
         registry.Add(
             "move_to_entity",
             "Move to entity",
-            "Starts auto-movement toward a game object, following a real navigation mesh. Requires " +
-            "Navex (preferred when ready) or vnavmesh; the destination is snapped to the floor mesh before moving.",
+            "Start Navex (or vnavmesh) movement toward a game object by ID.",
             Json.Schema(
                 ("gameObjectId", "string", "Game object id, decimal or 0x-prefixed hex", true),
                 ("allowFlight", "boolean", "Permit flying where the zone allows it (default: false)", false)),
@@ -37,8 +36,7 @@ internal static class MovementTools
         registry.Add(
             "move_to_nearby_targetable_object",
             "Move to nearby targetable object",
-            "Finds the closest targetable object whose name contains the given text and starts " +
-            "auto-movement toward it. Requires Navex (preferred when ready) or vnavmesh.",
+            "Start Navex (or vnavmesh) movement toward the closest targetable object matching name.",
             Json.Schema(
                 ("name", "string", "Substring of the object name to walk to", true),
                 ("maxDistance", "number", "Search radius in yalms (default: 30)", false),

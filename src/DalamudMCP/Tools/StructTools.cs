@@ -110,22 +110,14 @@ internal static class StructTools
         registry.Add(
             "get_job_gauge",
             "Get job gauge",
-            "Reads the current job gauge straight out of FFXIVClientStructs' JobGaugeManager: the " +
-            "job's ClassJobId and every field of that job's gauge struct, including named bit " +
-            "fields. This is the only gauge surface the plugin has - Dalamud's managed job-gauge " +
-            "accessor is not one of the services it is given. Reports available=false with a " +
-            "reason when the client is not running or its signatures have not resolved.",
+            "Read the current job gauge (ClassJobId and struct fields/bits) directly from JobGaugeManager.",
             Json.Schema(),
             _ => JobGauge());
 
         registry.Add(
             "get_active_statuses",
             "Get active statuses",
-            "Reads a character's StatusManager directly out of FFXIVClientStructs: the status array " +
-            "(id, parameter, remaining time, source) plus the header fields Dalamud's managed status " +
-            "list does not expose - the manager's owner, its flag byte, and the special-status " +
-            "timer. Names come from the Status sheet. Identify the character with address, entityId, " +
-            "objectIndex, or localPlayer.",
+            "Read a character's 60-slot StatusManager directly (status entries plus native header fields) with Status sheet names.",
             Json.Schema(
                 ("address", "string", "Raw address of the object as a hex string, e.g. \"0x7FF6A1B2C3D4\"", false),
                 ("entityId", "integer", "Entity id of an object in the object table", false),

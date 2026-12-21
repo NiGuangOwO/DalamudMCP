@@ -19,16 +19,11 @@ internal static class AddonModelTools
             ("offset", "integer", "Shop entry offset, 0..511; other models require 0.", false),
             ("maxEntries", "integer", "Shop page size, 1..100 (default 40). Other models have fixed small capacities.", false));
         registry.Add("read_addon_model", "Read structured native addon business state",
-            "Reads guarded, typed live models for Synthesis, Gathering, basic gil Shop, RetainerList and Repair. " +
-            "Returns data, fieldSources, unknown, complete and pagination. Missing/type-mismatched fields remain null, never zero. " +
-            "Hidden or unready addons are unavailable. No UI actions or cached fallback. Complete models include a 15-second, " +
-            "single-use snapshotId for supported semantic actions. Shop exchange variants and unopened retainer storage are not covered.", read,
+            "Read structured live state for Synthesis, Gathering, basic gil Shop, RetainerList, or Repair. Returns a 15s single-use snapshotId for supported actions.", read,
             args => Read(svc, guard, args));
         var list = Json.SchemaWithEnum("addon", AddonModelRead.Addons, "Optional exact addon; omitted lists the static adapter catalog.", false);
         registry.Add("list_addon_actions", "Discover supported semantic native addon actions",
-            "Lists explicit adapter contracts and required guards. With addon, also reads its current model. " +
-            "Initial actions: RetainerList.select_retainer and Repair.request_repair_all. Other supported models are read-only. " +
-            "Catalog presence does not prove a live control is enabled or a native dispatch contract is available.", list, args =>
+            "List semantic addon action adapters and required guards (with addon, also reads its current model).", list, args =>
             {
                 var name = args["addon"] == null ? null : Name(args);
                 return new JObject { ["actions"] = Catalog(name), ["model"] = name == null ? null : Read(svc, guard, new JObject { ["addon"] = name }) };
@@ -41,11 +36,7 @@ internal static class AddonModelTools
             ("expectedName", "string", "select_retainer only: exact observed retainer name.", false),
             ("dryRun", "boolean", "Defaults true. Validate without dispatch or consuming the snapshot.", false));
         registry.AddAsync("invoke_addon_action", "Invoke one guarded semantic native addon action",
-            "Validates exact addon ID, character, a complete unchanged model and a 15-second single-use snapshot; dryRun defaults true. " +
-            "select_retainer opens that observed active retainer's menu. request_repair_all emits its registered ButtonClick to request " +
-            "a confirmation; it does not send a dialog-acceptance callback. Refuses combat, zoning, replay, existing SelectString/SelectYesno " +
-            "and repeat dispatch for unchanged state. Uses native callbacks/events only. inputDispatched is not outcome verification: " +
-            "waits up to two seconds for the expected new native window. outcomeVerified covers that UI transition only, not a repair or inventory operation.", invoke,
+            "Run RetainerList.select_retainer or Repair.request_repair_all using a 15s single-use snapshotId (defaults dryRun=true; Repair only opens confirmation). Waits up to 2s for the next window.", invoke,
             args => InvokeAndObserve(svc, guard, args, stopping), mutating: true);
     }
 

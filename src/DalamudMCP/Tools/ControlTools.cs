@@ -27,9 +27,7 @@ internal static unsafe class ControlTools
         registry.AddAsync(
             "execute_action",
             "Execute action",
-            "Uses an Action sheet skill by id or exact name. Pass dryRun to check native availability. " +
-            "Optionally wait briefly for cooldown or a transient state lock on an explicit target, " +
-            "revalidate job/territory/target, then submit at most once. Use use_general_action for GeneralAction ids.",
+            "Use an Action sheet skill by ID or exact name; optionally wait briefly for readiness on a guarded target and submit at most once (use use_general_action for GeneralAction IDs).",
             Json.Schema(
                 ("actionId", "integer", "Action row id", false),
                 ("actionName", "string", "Exact action sheet name; resolved to an id", false),
@@ -57,8 +55,7 @@ internal static unsafe class ControlTools
         registry.Add(
             "use_general_action",
             "Use general action",
-            "Executes a general action by id (e.g. 2 jump, 4 sprint, 13 auto-run toggle, 23 dismount, " +
-            "44 accept raise).",
+            "Execute a general action by ID (e.g. 2 jump, 4 sprint, 13 auto-run, 23 dismount, 44 accept raise).",
             Json.Schema(
                 ("actionId", "integer", "General action id", true)),
             args => UseGeneralAction(svc, args),

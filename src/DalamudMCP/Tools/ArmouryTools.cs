@@ -32,9 +32,7 @@ internal sealed class ArmouryTools
         svc = services;
         this.lifetime = lifetime;
         registry.Add("get_armoury_inventory", "Inspect armoury and carried equipment",
-            "Reads live armoury capacity/items and equipment in the four carried bags with the matching armoury category. " +
-            "Reports unavailable containers explicitly; never opens storage or moves items. Item IDs include HQ encoding. " +
-            "Use move_inventory_item_to_armoury with the observed container, slot and expectedItemId; move one at a time and confirm each outcome.",
+            "Read live armoury chest capacity/items and carried bag equipment with destination categories (HQ-encoded item IDs).",
             Json.Schema(), _ => Inspect());
         var schema = Json.SchemaWithEnum("container", ArmouryTransfer.Bags.Select(t => t.ToString()).ToArray(),
             "Exact physical carried-bag container from get_inventory/get_armoury_inventory.", true,
@@ -47,13 +45,7 @@ internal sealed class ArmouryTools
         schema["properties"]!["expectedItemId"]!["maximum"] = uint.MaxValue;
         schema["properties"]!["dryRun"]!["default"] = true;
         registry.AddAsync("move_inventory_item_to_armoury", "Move carried equipment to armoury",
-            "Moves one observed equipment item from Inventory1-4 through the game's inventory context menu and its exact localized Store in Armoury Chest entry. " +
-            "Requires login, idle state, exact itemId/HQ and quantity 1, loaded live containers, an empty destination and mutation access. " +
-            "Dry-run defaults true and validates the source/capacity without opening UI. Live execution opens inventory if necessary, verifies the native context target and menu label, " +
-            "and invokes its registered list handler. Serializes submissions, checks the item again immediately before dispatch, then waits up to 3000ms for an empty source " +
-            "and matching target item/HQ, materia, dyes and other stored attributes. Native return codes are diagnostic only. " +
-            "An unconfirmed dispatch blocks further submissions in this host session until readback confirms it or the character changes. " +
-            "No swaps, discards, equipping, arbitrary destination or automatic retries. Inspect inventory before retrying a timeout.",
+            "Move one carried equipment item (Inventory1-4, qty 1) into the armoury via its native context menu (defaults dryRun=true) and verify readback within 3s. Unconfirmed moves block further calls until resolved.",
             schema, Move, mutating: true);
     }
 

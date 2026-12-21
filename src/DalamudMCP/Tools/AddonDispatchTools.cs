@@ -12,10 +12,7 @@ internal static unsafe class AddonDispatchTools
 {
     public static void Register(ToolRegistry registry) => registry.Add(
         "get_addon_native_dispatch", "Inspect original addon dispatch addresses",
-        "Reads current and original ReceiveEvent addresses for one loaded addon. Dalamud can replace entries with " +
-        "managed lifecycle thunks, which are not game executable RVAs. Uses bounded shape-checked reflection over " +
-        "the installed lifecycle registry and guarded pointer reads. No hooks, native calls or memory writes. " +
-        "Unsupported SDK layouts return unavailable.",
+        "Return current and original ReceiveEvent addresses for a loaded addon (separating Dalamud lifecycle thunks from game-module RVAs).",
         Json.Schema(("addon", "string", "Exact internal name from list_loaded_addons", true)), Inspect);
 
     private static object Inspect(JObject args)

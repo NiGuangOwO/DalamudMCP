@@ -19,8 +19,7 @@ internal static class PluginBridgeTools
         registry.Add(
             "query_push_data",
             "Query pushed data",
-            "Reads payloads other plugins pushed over IPC (newest first). Pass key to filter by tag; " +
-            "each entry has id, key, data (arbitrary JSON) and timestamp.",
+            "Read payloads pushed by other plugins over IPC (newest first).",
             Json.Schema(
                 ("key", "string", "Optional: only entries with this tag", false),
                 ("count", "integer", "Max entries to return (default 50)", false)),
@@ -29,9 +28,7 @@ internal static class PluginBridgeTools
         registry.Add(
             "register_ipc_endpoint",
             "Register IPC endpoint",
-            "Declares that another plugin exposes an IPC method MCP may call. " +
-            "Supported signatures are listed in the signature enum, including bounded single-string queries. " +
-            "Declaring the endpoint does not contact the other plugin; call_plugin_ipc does.",
+            "Register a target plugin's IPC method signature for call_plugin_ipc.",
             Json.SchemaWithEnum(
                 "signature",
                 IpcSignatures.Supported,
@@ -46,11 +43,7 @@ internal static class PluginBridgeTools
         registry.Add(
             "call_plugin_ipc",
             "Call plugin IPC",
-            "Invokes a previously registered endpoint. Signatures Func<bool> and Func<string> take no " +
-            "argument; Func<int, string> expects arguments.value to be an integer; Action<bool> and " +
-            "Func<bool, string> expect arguments.value to be a boolean. Func<string, bool>, Func<string, bool?> " +
-            "and Func<string, string> require a JSON string of at most 4096 characters. All IPC invocation requires " +
-            "AllowMutatingTools because a declared function can also change game/plugin state. Argument coercion is refused.",
+            "Invoke a registered IPC endpoint (strict JSON argument types, no coercion; string args max 4096 chars).",
             Json.Schema(
                 ("pluginName", "string", "InternalName of the target plugin", true),
                 ("methodName", "string", "Registered IPC method name", true),
@@ -60,7 +53,7 @@ internal static class PluginBridgeTools
         registry.Add(
             "list_ipc_endpoints",
             "List IPC endpoints",
-            "Lists every endpoint registered through register_ipc_endpoint, optionally filtered by plugin.",
+            "List endpoints registered via register_ipc_endpoint, optionally filtered by plugin.",
             Json.Schema(
                 ("pluginName", "string", "Optional: only endpoints of this plugin", false)),
             args => ListEndpoints(hub, args));
@@ -68,10 +61,7 @@ internal static class PluginBridgeTools
         registry.Add(
             "plugin_data_subscribe",
             "Subscribe to plugin data",
-            "Retains the payloads a plugin pushes over the push channel under one key, in a " +
-            "dedicated queue that plugin_data_poll drains incrementally. Payloads that arrive " +
-            "while nothing is subscribed are only visible through query_push_data and are lost " +
-            "to the rolling buffer once it wraps.",
+            "Buffer IPC push payloads under a key in a dedicated queue drained by plugin_data_poll.",
             Json.Schema(
                 ("key", "string", "Push-channel key (tag) to retain", true),
                 ("capacity", "integer", "Retained entries before the oldest are dropped (16-10000, default 1000)", false)),
@@ -80,8 +70,7 @@ internal static class PluginBridgeTools
         registry.Add(
             "plugin_data_poll",
             "Poll subscribed plugin data",
-            "Drains retained payloads for a subscribed key, oldest first. Drained entries are " +
-            "removed, so each payload is delivered once; remaining entries stay for the next poll.",
+            "Drain queued payloads for a subscribed push key (oldest first, removed on read).",
             Json.Schema(
                 ("key", "string", "Key passed to plugin_data_subscribe", true),
                 ("maxItems", "integer", "Max entries to drain (1-10000, default 200)", false)),
@@ -90,7 +79,7 @@ internal static class PluginBridgeTools
         registry.Add(
             "plugin_data_unsubscribe",
             "Unsubscribe from plugin data",
-            "Stops retaining payloads for a key and discards anything still queued for it.",
+            "Stop retaining payloads for a subscribed push key and discard its queue.",
             Json.Schema(
                 ("key", "string", "Key passed to plugin_data_subscribe", true)),
             args => UnsubscribeData(hub, args));

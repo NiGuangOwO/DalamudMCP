@@ -24,12 +24,7 @@ internal static class NpcInteractionTools
         registry.AddAsync(
             "interact_with_npc",
             "Approach an NPC and verify its dialogue",
-            "One bounded native NPC workflow. Use a live EventNpc object ID, base ID and territory ID. " +
-            "Optionally approach from at most 40 yalms on foot with Navex or vnavmesh, then interact once and wait for a fresh expected addon. " +
-            "For a known SelectString/SelectIconString choice, pass its exact menuLabel and a different expectedResultAddon; " +
-            "optionally verify exact visible result text. No other menu or confirmation is activated. " +
-            "Stops on unexpected state. outcomeVerified refers only to the requested addon transition. " +
-            "If input was attempted without verification, inspect the game before retrying.",
+            "Optionally approach an EventNpc (up to 40 yalms via Navex/vnavmesh), interact once, wait for expectedAddon, and optionally pick menuLabel verifying expectedResultAddon.",
             Json.SchemaWithEnum(
                 "expectedAddon", ["Talk", "SelectString", "SelectIconString", "SelectYesno"],
                 "Exact initial native dialogue addon", true,

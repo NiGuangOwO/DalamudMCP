@@ -15,12 +15,7 @@ internal static unsafe class TextInputTools
 
     public static void Register(ToolRegistry registry) => registry.Add(
         "set_addon_text_input", "Set a native addon text input",
-        "Replaces text in one visible, enabled native TextInput using the installed SDK SetText path, " +
-        "which applies the control's input limits/formatting. Not Dear ImGui. Discover nodeId/componentPath " +
-        "with list_addon_elements. Plain text only, at most 256 UTF-8 bytes; empty clears. dryRun reads " +
-        "without editing. Optional expectedText and expectedAddonId guard prior state. Returns the actual " +
-        "evaluated text and exactMatch because native filtering/truncation can change it. Does not press " +
-        "Enter, submit chat, activate a search button or synthesize an addon callback. Verify resulting UI separately.",
+        "Replace text in a visible, enabled native TextInput (not Dear ImGui; max 256 UTF-8 bytes) via SDK SetText and return actual text/exactMatch (does not submit or press Enter).",
         Json.Schema(
             ("addon", "string", "Exact loaded native addon name.", true),
             ("nodeId", "integer", "TextInput node id from list_addon_elements.", true),

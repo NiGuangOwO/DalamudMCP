@@ -52,7 +52,7 @@ internal sealed class CombatRecorder : IDisposable
     private string? startError;
     private bool startFaulted;
     private bool disposed;
-    private const string Coverage = "Server action effects (raw effects, direct damage/heal), sampled casts/statuses/deaths at 100ms. Not an FFLogs parser: no periodic DoT/HoT tick attribution, cast requests, guaranteed cast-end reason, full encounter mechanics, or upload. Effect amounts are server announcements, not confirmed effective HP loss/healing. Actor names are omitted. Completed encounters are compressed automatically; a process crash can lose the active encounter and queued writes.";
+    private const string Coverage = "Server action effects + 100ms sampled casts/statuses/deaths (not an FFLogs parser; no DoT/HoT tick attribution, cast requests, or upload).";
 
     public CombatRecorder(ToolRegistry registry, GameServices services, ChatLogHub chat, CancellationToken lifetime)
     {
@@ -62,30 +62,27 @@ internal sealed class CombatRecorder : IDisposable
         if (!string.IsNullOrWhiteSpace(directory)) archive = new CombatArchive(Path.Combine(directory, "combat-recordings", "auto"));
         recording = NewRecording();
         registry.Add("combat_recording_configure", "Configure combat recording",
-            "Persistently enable/disable background recording (default on). Entering combat opens an encounter; leaving combat closes and compresses it. Independent of MCP clients/listener. Resumes after login and when the mutation gate reopens. Configuration changes close/archive an active encounter; unchanged continuous settings are idempotent. " + Coverage,
+            "Persistently enable/disable background combat recording (auto-archives encounters as gzip). " + Coverage,
             Json.Schema(("enabled", "boolean", "Enable or disable capture", true),
                 ("scope", "string", "all (default, nearby visible actors), or local (own/pet actions plus effects targeting self); omitted preserves the saved scope", false),
                 ("maxEvents", "integer", "Events per encounter, 100-50000 (default 20000)", false),
                 ("maxEncounters", "integer", "Retained encounters, 1-10 (default 5)", false),
                 ("durationSeconds", "integer", "0=continuous (default), or 10-1800 seconds then persistently disable", false)), Configure, mutating: true);
         registry.Add("combat_recording_status", "Combat recording status", Coverage, Json.Schema(), _ => Status());
-        registry.Add("combat_recording_list", "List combat encounters", "Lists memory encounters oldest first and automatic compressed archives newest first (survive plugin reload). Includes truncation/partial-start metadata for memory encounters.",
+        registry.Add("combat_recording_list", "List combat encounters", "List in-memory encounters (oldest first) and gzip archives (newest first) with truncation/partial-start metadata.",
             Json.Schema(), _ => new { encounters = recording.Encounters.Select(e => e.Summary()).ToArray(), recording.EvictedEncounters, archives = archive?.List() });
         registry.AddAsync("combat_recording_wait", "Wait for one combat recording",
-            "Read-only bounded wait for an exact encounter to end or have an automatic archive. Use phase ended " +
-            "with an optional outcome guard to verify a fresh, exact local system message for this fight. " +
-            "Never switches to the latest encounter; archive and combat end alone are not victory.",
+            "Wait for a specific encounter ID to end or archive; optional outcome guard checks fresh local system chat messages.",
             WaitSchema(), args => WaitForEncounter(args, chat, lifetime));
-        registry.AddAsync("combat_recording_read", "Read combat timeline", "Capture order with millisecond timestamps and elapsedMs (pre-pull can be negative). Cursor is event id; no events are drained. Falls back to compressed archives, including after reload. Disk/decompression runs off the game thread.",
+        registry.AddAsync("combat_recording_read", "Read combat timeline", "Page a combat encounter timeline (memory or gzip archive) by event id cursor without draining.",
             Json.Schema(("encounterId", "string", "Encounter id; latest if omitted", false),
                 ("afterId", "integer", "Exclusive event cursor, default 0", false),
                 ("count", "integer", "Page size, 1-500, default 100", false)),
             Read);
         registry.AddAsync("analyze_combat_recording", "Analyze a retained combat encounter",
-            "Reads memory or the automatic gzip archive without changing capture. Summarizes observed effect counts and gaps per actor/action, and returns a compact timeline ordered by (elapsedMs, id). " +
-            "The encounter's partial start/event drops and the recorder session's packet loss remain separate from output truncation. Gaps measure observed effects, not confirmed casts or GCD uptime. " + Coverage,
+            "Summarize observed effect counts/gaps by actor and action and return a compact timeline (memory or archive). " + Coverage,
             AnalysisSchema(), Analyze);
-        registry.AddAsync("combat_recording_export", "Export combat encounter", "Writes one retained encounter as JSON under the plugin config combat-recordings folder. No arbitrary path. Keeps the most recent 10 exports. Includes coverage limitations and raw effects.",
+        registry.AddAsync("combat_recording_export", "Export combat encounter", "Export one encounter as JSON under the plugin config combat-recordings folder (keeps latest 10).",
             Json.Schema(("encounterId", "string", "Encounter id; latest if omitted", false)), ExportAsync);
         svc.Framework.Update += Watch;
     }

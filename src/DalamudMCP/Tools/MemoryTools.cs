@@ -33,11 +33,7 @@ internal static class MemoryTools
         registry.Add(
             "read_memory",
             "Read memory",
-            "Reads raw process memory at an absolute address. Use format=hexdump for a classic hex+ASCII view " +
-            "of a struct, or a scalar format (u8/u16/u32/u64/i8..i64/f32/f64/pointer/bool/string/utf16) to decode " +
-            "one value. Addresses are validated against the OS region map before reading, so an unmapped or " +
-            "no-access address returns an error rather than crashing the game. Pass the address as a hex string " +
-            "such as \"0x7FF6A1B2C3D4\" to avoid JSON number precision loss.",
+            "Read raw process memory at an absolute hex address as a hexdump or scalar value (validated against OS memory regions first).",
             Json.SchemaWithEnum(
                 "format", ReadFormats, "How to decode the bytes (default hexdump)", false,
                 ("address", "string", "Absolute address, e.g. \"0x7FF6A1B2C3D4\"", true),
@@ -47,9 +43,7 @@ internal static class MemoryTools
         registry.Add(
             "query_memory_region",
             "Query memory region",
-            "Describes what the OS reports for one or more addresses: whether the page is committed, readable, " +
-            "writable, executable, its protection flags, and which allocation region it belongs to. Use this to " +
-            "understand a struct layout before reading it, or to find out why a read failed.",
+            "Report OS memory-region state (committed, readable, writable, executable, protection) for an address range.",
             Json.Schema(
                 ("address", "string", "Absolute address to describe, e.g. \"0x7FF6A1B2C3D4\"", true),
                 ("length", "integer", "Also report every region spanning this many bytes from the address", false)),
@@ -58,10 +52,7 @@ internal static class MemoryTools
         registry.Add(
             "read_pointer_chain",
             "Read pointer chain",
-            "Follows a multi-level pointer: dereferences a pointer at the base address, adds the first offset, " +
-            "dereferences again, and so on, then optionally reads a value at the final address. This is the " +
-            "standard way to reach a single field from a static base. Returns every intermediate address so a " +
-            "broken step is obvious.",
+            "Dereference a multi-level pointer chain from a base address and offsets, returning each intermediate step and optional final value.",
             Json.Schema(
                 ("address", "string", "Base address to start from, e.g. \"0x7FF6A1B2C3D4\"", true),
                 ("offsets", "array of integer or string", "Offsets applied after each dereference, one per level. JSON has no hex literals, so pass hex as a string: [16, 448] and [\"0x10\", \"0x1C0\"] both work.", true),
@@ -71,18 +62,14 @@ internal static class MemoryTools
         registry.Add(
             "get_module_info",
             "Get module info",
-            "The game module's load address and its .text / .data / .rdata section bases and sizes. Combine a " +
-            "section base with an offset to get an absolute address for read_memory. Every address is returned " +
-            "as a hex string.",
+            "Return the game module base address and .text/.data/.rdata section bases and sizes as hex strings.",
             Json.Schema(),
             _ => ModuleInfo(svc));
 
         registry.Add(
             "scan_signature",
             "Scan signature",
-            "Scans the game's code or data for a byte pattern with wildcards, using Dalamud's signature scanner. " +
-            "Patterns look like \"48 8B 05 ?? ?? ?? ?? 48 85 C0\" where ?? matches any byte. Use this to locate a " +
-            "function or global that has no stable offset, then read_memory the address it returns.",
+            "Scan a game module section for a byte pattern with ?? wildcards using Dalamud's signature scanner.",
             Json.SchemaWithEnum(
                 "section", new[] { "text", "data", "rdata", "module" }, "Which section to scan (default text)", false,
                 ("signature", "string", "Byte pattern with ?? wildcards, e.g. \"48 8B 05 ?? ?? ?? ??\"", true),
@@ -92,9 +79,7 @@ internal static class MemoryTools
         registry.Add(
             "read_object_memory",
             "Read object memory",
-            "Reads memory at a game object's address plus an offset. Resolve the object by entityId, objectIndex, " +
-            "or localPlayer, then look at a specific field. This is the bridge between the typed object tools and " +
-            "raw memory: get_game_objects reports an object's address, and this reads the bytes behind it.",
+            "Read memory at a resolved game object's address plus an offset (by entityId, objectIndex, localPlayer, or address).",
             Json.SchemaWithEnum(
                 "format", ReadFormats, "How to decode the bytes (default hexdump)", false,
                 ("entityId", "integer", "Object entity id (from get_game_objects)", false),

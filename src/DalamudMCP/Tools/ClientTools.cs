@@ -21,58 +21,49 @@ internal static class ClientTools
         registry.Add(
             "get_client_state",
             "Get client state",
-            "Reports whether the game client is logged in, the current zone/territory, map, instance, " +
-            "language, whether PvP or GPose is active, and which condition flags are currently set. " +
-            "Call this first: most other tools report nothing useful while logged out.",
+            "Report login state, territory, map, instance, language, PvP/GPose flags, and conditions. Call first.",
             Json.Schema(),
             _ => ClientState(svc));
 
         registry.Add(
             "get_local_player",
             "Get local player",
-            "Detailed information about the player character you control: identity, world, job, level, " +
-            "HP/MP, position, and current statuses. Returns loggedIn=false when no character is loaded.",
+            "Return local player identity, world, job, level, HP/MP, position, and statuses (loggedIn=false when absent).",
             Json.Schema(),
             _ => LocalPlayer(svc));
 
         registry.Add(
             "get_player_attributes",
             "Get player attributes",
-            "Character sheet attributes (Strength, Dexterity, Vitality, Intelligence, Mind, Piety, " +
-            "crafting/gathering stats, resistances, and more) from PlayerState. The attributes object " +
-            "contains current panel values including equipment; the six top-level primary stats are base values without equipment.",
+            "Return character-sheet attributes (including gear) plus six base primary stats without gear.",
             Json.Schema(),
             _ => PlayerAttributes(svc));
 
         registry.Add(
             "get_job_levels",
             "Get job levels",
-            "Level and experience for every class and job, plus which ones are unlocked. " +
-            "Use 'job'abbr to see the abbreviation (e.g. WHM, DRK).",
+            "Return level, XP, and unlock status for each class and job.",
             Json.Schema(),
             _ => JobLevels(svc));
 
         registry.Add(
             "get_conditions",
             "Get conditions",
-            "Lists every ConditionFlag that is currently true (in combat, mounted, crafting, in a duty, etc.). " +
-            "Useful before asking the agent to do anything that requires a specific state.",
+            "List all currently active ConditionFlags (inCombat, mounted, crafting, duty, etc.).",
             Json.Schema(),
             _ => Conditions(svc));
 
         registry.Add(
             "get_currency",
             "Get currency",
-            "Current gil, tomestones, company seals, allied seals, wolf marks, gold saucer coins, " +
-            "and other tracked currencies, with their names.",
+            "Return gil, tomestones, seals, scrips, wolf marks, gold saucer coins, and other tracked currencies.",
             Json.Schema(),
             _ => Currency(svc));
 
         registry.Add(
             "get_titles_and_achievements",
             "Get titles and achievements",
-            "Unlocked titles and achievement progress. Provide 'titleId' or 'achievementId' to inspect a " +
-            "single entry, otherwise a summary is returned.",
+            "Return unlocked titles/achievement progress summary, or inspect one titleId or achievementId.",
             Json.Schema(
                 ("titleId", "integer", "Optional: inspect one title by id", false),
                 ("achievementId", "integer", "Optional: inspect one achievement by id", false)),
@@ -81,8 +72,7 @@ internal static class ClientTools
         registry.Add(
             "get_unlock_state",
             "Get unlock state",
-            "Checks whether a specific game thing is unlocked: mounts, minions, emotes, orchestrion rolls, " +
-            "triple triad cards, recipes, instances, actions, and more.",
+            "Check whether a specific mount, minion, emote, quest, recipe, achievement, or other entry is unlocked.",
             Json.SchemaWithEnum(
                 "type",
                 new[]
@@ -100,8 +90,7 @@ internal static class ClientTools
         registry.Add(
             "get_aetherytes",
             "Get aetherytes",
-            "Aetherytes available to teleport to, with gil cost, territory, and whether they are favourited. " +
-            "Only populated while logged in.",
+            "List unlocked teleport aetherytes with gil cost, territory, and favourite flag.",
             Json.Schema(
                 ("max", "integer", "Maximum entries to return (default 200)", false)),
             args => Aetherytes(svc, args));

@@ -19,9 +19,7 @@ internal static class ImGuiMetricsTools
     public static void Register(ToolRegistry registry)
     {
         registry.AddAsync("imgui_metrics", "Read Dear ImGui frame metrics",
-            "Read the completed frame's Dear ImGui counters and per-viewport display bounds, framebuffer scale, " +
-            "draw list, index and vertex totals. Uses the same ImGui state as Metrics/Debugger without opening it. " +
-            "Read-only. Use imgui_windows and imgui_window_layout to inspect one window.",
+            "Return completed-frame Dear ImGui counters and per-viewport display bounds, draw list, index, and vertex totals.",
             Json.Schema(), _ => ImGuiInputTools.ReadRenderedFrame(ReadMetrics));
 
         var schema = Json.Schema(
@@ -39,11 +37,7 @@ internal static class ImGuiMetricsTools
         schema["properties"]!["includeMeshBounds"]!["default"] = false;
 
         registry.AddAsync("imgui_window_layout", "Inspect a Dear ImGui window's layout and draw commands",
-            "Use the exact windowId from imgui_windows. Read layout and clipping rectangles, padding, scrolling, " +
-            "parent/root IDs, direct children and submitted draw list totals in a single completed frame. " +
-            "Set drawCommandLimit above zero to read command clip rectangles and index ranges; includeMeshBounds optionally " +
-            "compares indexed vertex bounds to the clip rectangle. Coordinates are in ImGui screen units. " +
-            "Read-only. Pages are fresh frames. Draw commands group primitives and are not widgets or text.", schema,
+            "Return a Dear ImGui window's layout/clip rects, padding, scroll, children, and optional draw-command clip/mesh bounds for one completed frame.", schema,
             args =>
             {
                 var query = new LayoutQuery((uint)ReadInt(args, "windowId", uint.MaxValue),

@@ -1,46 +1,42 @@
 # Run a live test as a sequence
 
-At the start, establish the player's current territory, job and condition with `get_client_state` and `get_local_player`. Decide the next checkpoint: an opened addon, an exact prompt, an arena, or a completed encounter. Collect the guards for that checkpoint together. Once an authorized step has an observed target, an exact action and a known postcondition, run it as soon as its prerequisite is true. Do not take a model turn to reconfirm each successful mechanical step.
+Orient with `get_client_state` and `get_local_player`, define the next checkpoint, and batch independent reads in parallel. When the host can compose MCP calls, chain dependent guarded calls in one block and stop at a new menu, conflict, or unverified outcome. Do not retry an action whose result is unknown.
 
-Prefer a typed tool that waits for the result. If several leaf tools are needed and the host can compose MCP calls, run dependent calls sequentially in one block, checking each result before continuing. Batch independent reads in parallel. Poll readiness only until a short deadline; a fixed sleep or a successful dispatch is not readiness. End the block at a new menu, conflicting state, or an unverified action. Do not repeat an interaction, confirmation or opener while its result is unknown.
+## Collect runtime evidence efficiently
 
-Use `move_and_wait` for verified travel in the current territory. Prefer `mode: prefer_flight` outdoors: on longer trips it tries Mount Roulette in mount-enabled territories, checks native takeoff permission, and verifies the distance to the original target. Provide an exact NPC ID and base ID when available; NPC arrival defaults to dismounting within reach. For raw world coordinates, provide `dismountOnArrival: true` when a landing is required. Verify `status: arrived`; a started route, timeout, or stall is not arrival. After a stop, inspect `movementCleanup` before another move. A timeout may leave the character mounted, and the tool does not interact or cross territories.
+- Prefer `sample_combat_frames`, `combat_recording_wait`, and filtered `analyze_combat_recording` over repeated full polls.
+- For custom managed state, fetch needed `paths` in one `object_access` `Read` call per sample.
+- Filter schemas, logs, and snapshots before returning them (~2 KiB per routine checkpoint). Carry forward only hypothesis, verified facts, and open checks.
 
-## Collect runtime evidence with fewer model rounds
+## Travel
 
-- Define the event, required fields, sampling interval and stop condition. Prefer `sample_combat_frames` for same-frame game state, `combat_recording_wait` for an encounter transition, and `analyze_combat_recording` with a focused time or action filter for retained events. Check the tool's completeness and coverage before drawing conclusions.
-- For custom managed state, use one `object_access` `Read` with the needed `paths` per sample. If the host can compose calls locally, sample in one bounded block that ends on the requested event, a deadline, or a read failure. Preserve the required cadence and retain raw samples locally when needed for follow-up. Return the count, timing, relevant transitions, nearby evidence, and any gaps. Use advancing clocks and counters to locate samples unless their behavior is under test.
-- If the host yields a running block, wait for the expected result using the host's bounded wait interval, or do independent work while it runs. Return interim progress when it affects a decision. Reuse verified facts until a relevant state change and batch independent lookups in one model round.
-- Filter schemas, logs and snapshots before returning them. Keep routine checkpoint text around 2 KiB, with targeted follow-up evidence when needed. For a long investigation, carry forward the hypothesis, verified observations and open checks in a short checkpoint. Use context compaction at phase boundaries when the host supports it and sampling has finished.
+Use `move_and_wait` (current territory only; `mode: prefer_flight` outdoors). Pass exact NPC `gameObjectId` + `baseId` when walking to an NPC (dismounts by default). For raw coords, set `dismountOnArrival: true` if landing is required. Verify `status: arrived`; check `movementCleanup` after a stop.
 
-## Walk to an NPC and open a known menu
+## Approach an NPC and open a known menu
 
-1. Read `get_game_objects` for an exact, targetable `EventNpc` in the current territory. Use the observed `gameObjectId` as a string and the observed `baseId`. If several NPCs match, disambiguate from the task and live position before acting.
-2. With `interact_with_npc`, pass `expectedBaseId`, `expectedTerritoryId`, and the exact expected addon. Set `approach: true` for a short walk; it uses Navex or vnavmesh if the NPC is outside interaction range. If the addon is known but its entries need discovery, omit `menuLabel` and inspect the resulting `dialogue`. If a menu choice and its next addon are known, pass the exact `menuLabel`, a different `expectedResultAddon`, and, when useful, `expectedResultText`. For example, the Stone, Sky, Sea researcher on a Simplified Chinese client can open `SelectIconString`; its observed “开战！” entry opens `DpsChallengeList`.
-3. Continue from `dialogue_opened` or `completed` with `outcomeVerified: true`. This verifies the addon checkpoint. It does not verify a quest, purchase, teleport, duty start or other game result. If the workflow stops, inspect `lastStage`, `interactionAttempted`, `menuAttempted`, and `menuDispatched`. Read the current addon or state before trying again. If the actual initial addon is unknown, use the leaf movement/interaction tools and discover it; don't guess an addon just to use the workflow.
+1. Locate the exact targetable `EventNpc` with `get_game_objects` (pass `gameObjectId` as string + `baseId`).
+2. Call `interact_with_npc` with `expectedBaseId`, `expectedTerritoryId`, `expectedAddon`, and optional `approach: true`.
+   - Omit `menuLabel` to stop at dialogue and inspect entries.
+   - Or pass exact `menuLabel`, a different `expectedResultAddon`, and optional `expectedResultText`.
+3. Continue on `dialogue_opened` / `completed` with `outcomeVerified: true`. If stopped, inspect `lastStage`, `interactionAttempted`, `menuAttempted`, and `menuDispatched` before retrying.
 
-On an older server, use `move_to_entity` only when movement is needed, check distance and condition, stop the walk, set and verify the exact target, then call `interact_with_target` once. Wait for a fresh addon and use `read_addon_text`; for a known `SelectString` or `SelectIconString`, pass the exact label and observed addon ID to `select_addon_menu_item` and verify the next state.
+## Press a known button and verify the result
 
-## Press a known button and verify the next state
+Find the enabled button with `list_addon_elements` (check `get_addon_node_snapshot` if unfamiliar) and call `click_addon_button_and_wait` with exact addon name/ID, `nodeId`, `componentPath`, label, and territory (`dryRun: true` if unfamiliar).
 
-Use `read_addon_text` for the current window and any selected option or confirmation prompt. Find the enabled button with `list_addon_elements` and check its registered `ButtonClick` in `get_addon_node_snapshot` when the contract is unfamiliar. Pass the observed addon name and ID, button node ID, exact component path, label and territory to `click_addon_button_and_wait`. It accepts only a registered event owned by the addon. Use `dryRun` to validate an unfamiliar control without clicking.
+- **New window**: `result.kind: addon_visible` with different exact `addon` and optional `text`.
+- **Yes/no prompt**: `SelectYesno` requires `sourceText` (`nodeId`, `componentPath`, exact `text`). Use `source_hidden` for cancel/dismiss, or `destination` with `territoryId` / `position` / `effectiveLevel` / `isLevelSynced` / `nearbyObject`.
+- **Timeout/changed UI**: Read current state before retrying.
 
-- **Button opens another window:** use `result.kind: addon_visible` with the different exact `addon` and optional exact visible `text`. For a challenge list, guard the *selected* challenge text node with `sourceText`, not the presence of a list row. Expect the next confirmation prompt before accepting it.
-- **Yes/no confirmation:** `SelectYesno` requires `sourceText` with the observed top-level prompt's `nodeId`, `componentPath`, and exact `text`. Choose only the observed button authorized by the user. For cancellation or dismissal, use `source_hidden`; it only verifies the prompt closed. For travel, use `destination` with the expected `territoryId`. Same-territory arrival needs `position` or a fresh state guard: exact `effectiveLevel`, `isLevelSynced`, or an exact and unique `nearbyObject` by `objectKind`, `baseId`, and `radius`. When known, combine the sync and nearby-object guards for Stone, Sky, Sea. These observations do not prove the action lock has cleared.
-- **Timeout or changed UI:** read the current state before retrying. A click that was attempted may have taken effect. Treat unexpected wording, another selection or an unsupported handler as a new decision. For non-button controls use their dedicated native adapters.
+## Check a regular duty in Duty Finder
 
-## Check a regular duty for queueing
-
-1. Call `open_duty_finder_duty` with the exact ContentFinderCondition ID. Poll `get_contents_finder_state` until `agent.selectedDuty` reports that ID as `Regular`. This reports the highlight. Use `agent.checkedDuties` for actual queue selections.
-2. Match the exact localized label of the highlighted row from `get_duty_list`. Pass `cfc`, `addonId` and `expectedName` to `check_duty_finder_duty`. Run the default dry run first, then call with `dryRun: false` and require `outcomeVerified: true`. The tool preserves an existing different selection by refusing to dispatch.
-3. Read the checked duties and current enabled Join button before queueing. A solo unrestricted duty may enter the destination directly. For a confirmation or queue, inspect the actual changed UI and verify the resulting duty and territory separately.
+1. Call `open_duty_finder_duty(cfc)` and poll `get_contents_finder_state` until `agent.selectedDuty` matches as `Regular`.
+2. Match the exact localized row label from `get_duty_list`, then call `check_duty_finder_duty(cfc, addonId, expectedName)` (`dryRun: true` first, then `dryRun: false`, require `outcomeVerified: true`).
+3. Verify `agent.checkedDuties` and the enabled Join button before queueing.
 
 ## Repeat a combat scenario
 
-- To end an ordinary striking-dummy test, identify the exact live dummy with `get_targets` or `get_game_objects` and pass its `gameObjectId` as a string, `expectedBaseId`, and the current `expectedTerritoryId` to `reset_striking_dummy_enmity`. It defaults to dry run. Set `dryRun: false` to submit the game's native reset command once without opening a menu or changing targets. Require `confirmed: true` to verify that this dummy left the local enemy list. `already_clear` requires no action. Stop ongoing attacks when the test needs to stay out of combat. Check `get_conditions` separately before another opener. Stone, Sky, Sea and other duty instances are excluded.
-- Record the intended difficulty, level/item sync and starting position from the live UI. For Stone, Sky, Sea, the researcher's menu only opens the challenge list. Confirm the selected difficulty, then verify the exact start prompt before accepting it. A list row index, node ID, or menu ordinal from another run is not evidence for this one.
-- Verify the arena and the unique live target before setting it. For a planned opener use the explicit target, expected base ID, job, territory and effective level, with `requireOutOfCombat: true`. Use a short `readyWaitMs` to wait for the game's transient lock, then submit at most once and verify combat began. Let the routine under test handle the rest.
-- Take a pre-run chat/log cursor and recorder state. Verify a fresh active encounter with `combat_recording_status`; pin that ID in `combat_recording_wait` with `phase: ended` or `phase: archived`. To verify a verdict with `phase: ended`, add `outcome` with the pre-run `chatStreamId` (reply `streamId`), `afterChatId` (reply `lastId`), encounter territory, and the exact localized clear/failure system messages. Read `outcome.state` separately from the recorder phase. Old, mismatched or missing evidence remains unknown. Use bounded waits (up to 20 seconds each) for a long fight and report packet gaps and partial starts.
-- If returning to the start was part of the test, discover the current return NPC and prompt, then verify the post-return position. Leave an unfamiliar or already-open dialogue for inspection.
-
-When a repeatable test is verified, keep its scenario, stable NPC base IDs when helpful, exact labels per client language, and outcome checks in a repository reference. Rediscover runtime object IDs, addon IDs and node paths each run. A successful run improves the recipe; it does not change the agent model or authorize future game actions.
+- **Reset ordinary striking dummy**: `reset_striking_dummy_enmity` with exact `gameObjectId`, `expectedBaseId`, `expectedTerritoryId` (`dryRun: true` default; set `dryRun: false` and require `confirmed: true`). Excludes duty instances (Stone, Sky, Sea).
+- **Opener**: Call `execute_action` with explicit target, base ID, job, territory, effective level, `requireOutOfCombat: true`, and optional short `readyWaitMs`.
+- **Encounter wait**: Record a pre-run `get_chat_log` cursor (`streamId`, `lastId`), pin the encounter ID from `combat_recording_status`, and call `combat_recording_wait` (`phase: ended` with optional `outcome` matching exact localized system messages). Use bounded waits (<= 20s each) for long fights.
+- Rediscover runtime object IDs, addon IDs, and node paths on every run.

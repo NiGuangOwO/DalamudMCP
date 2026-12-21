@@ -40,11 +40,7 @@ internal static class DataTools
         registry.Add(
             "search_game_data",
             "Search game data",
-            "Searches a game data sheet (Excel) by text. Example sheets: Item, Action, Status, Quest, " +
-            "Mount, Companion, Emote, Recipe, CraftAction, Trait, TerritoryType, World, ClassJob, " +
-            "InstanceContent, ContentFinderCondition, ENpcResident, BNpcName, PlaceName, Aetheryte. " +
-            "Use list_game_data_sheets to discover names and get_game_data_sheet_info to see which " +
-            "columns are searchable.",
+            "Search an Excel game data sheet's text columns (e.g. Item, Action, Status, Quest, TerritoryType). Use get_game_data_sheet_info to inspect searchable columns.",
             Json.Schema(
                 ("sheet", "string", "The sheet name, e.g. 'Item'", true),
                 ("query", "string", "Text to look for in the sheet's text columns", true),
@@ -55,8 +51,7 @@ internal static class DataTools
         registry.Add(
             "get_game_data_row",
             "Get game data row",
-            "Reads one row from a game data sheet by its row id, returning every readable column. " +
-            "Row references to other sheets are returned as {\"rowId\": n} rather than expanded.",
+            "Read one row from an Excel sheet by rowId (row references returned as {\"rowId\": n}).",
             Json.Schema(
                 ("sheet", "string", "The sheet name, e.g. 'Item'", true),
                 ("rowId", "integer", "The row id", true),
@@ -66,8 +61,7 @@ internal static class DataTools
         registry.Add(
             "list_game_data_sheets",
             "List game data sheets",
-            "Lists Excel sheet names available to the plugin, optionally filtered by a substring. " +
-            "There are over a thousand sheets, so pass a filter when you know roughly what you want.",
+            "List available Excel sheet names, optionally filtered by substring.",
             Json.Schema(
                 ("filter", "string", "Only return sheets whose name contains this text", false),
                 ("max", "integer", "Maximum names to return (default 200, max 2000)", false)),
@@ -76,8 +70,7 @@ internal static class DataTools
         registry.Add(
             "get_game_data_sheet_info",
             "Get game data sheet info",
-            "Describes a sheet: row count, column count, and the searchable text columns. Use this " +
-            "before search_game_data to learn which fields carry readable text.",
+            "Return row count, column count, and searchable text columns for an Excel sheet.",
             Json.Schema(
                 ("sheet", "string", "The sheet name, e.g. 'Item'", true)),
             args => SheetInfo(svc, args));
@@ -85,8 +78,7 @@ internal static class DataTools
         registry.Add(
             "get_item",
             "Get item",
-            "Looks up an item by id or by name and returns its common fields: name, description, item " +
-            "level, equip level, rarity, category, stack size, and vendor price.",
+            "Look up an item by ID or name (common fields: description, levels, rarity, category, stack size, vendor price).",
             Json.Schema(
                 ("itemId", "integer", "Item id", false),
                 ("name", "string", "Item name (case-insensitive exact match, or substring if contains=true)", false),
@@ -96,9 +88,7 @@ internal static class DataTools
         registry.Add(
             "get_action",
             "Get action",
-            "Looks up an action (ability/spell) by id or name: name, description, level, job, cast and " +
-            "recast times, range, and cost. The description lives on the companion ActionTransient sheet, " +
-            "so it is fetched separately and may be absent.",
+            "Look up an action by ID or name (description comes from ActionTransient and may be absent).",
             Json.Schema(
                 ("actionId", "integer", "Action id", false),
                 ("name", "string", "Action name (case-insensitive)", false)),
@@ -107,8 +97,7 @@ internal static class DataTools
         registry.Add(
             "get_status",
             "Get status",
-            "Looks up a status (buff/debuff) by id or name: name, description, max stacks, and " +
-            "the flags that control dispelling and movement locks.",
+            "Look up a status (buff/debuff) by ID or name (description, max stacks, dispel/lock flags).",
             Json.Schema(
                 ("statusId", "integer", "Status id", false),
                 ("name", "string", "Status name (case-insensitive)", false)),
@@ -117,8 +106,7 @@ internal static class DataTools
         registry.Add(
             "get_territory",
             "Get territory",
-            "Looks up a zone/territory by id or name: name, region, zone, map, whether it is a PvP zone, " +
-            "and whether mounts are allowed.",
+            "Look up a territory by ID or name (region, zone, map, PvP, mount flags).",
             Json.Schema(
                 ("territoryId", "integer", "Territory type id", false),
                 ("name", "string", "Territory name (case-insensitive substring)", false)),
@@ -127,8 +115,7 @@ internal static class DataTools
         registry.Add(
             "get_class_job",
             "Get class/job",
-            "Class and job definitions. Omit classJobId to list every class and job with its " +
-            "abbreviation, which is the cheapest way to map a job id to a name.",
+            "Return class/job definitions (omit classJobId to list all).",
             Json.Schema(
                 ("classJobId", "integer", "Class/job id", false)),
             args => GetClassJob(svc, args));

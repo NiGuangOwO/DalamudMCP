@@ -13,17 +13,13 @@ internal static class PluginDiscoveryTools
     public static void Register(ToolRegistry registry, GameServices svc)
     {
         registry.Add("list_plugin_commands", "Discover registered plugin commands",
-            "Reads the live Dalamud command registry and registered help without executing handlers. " +
-            "Filter by command/help/handler assembly with query. Handler assembly is a hint, not proof of plugin ownership " +
-            "(shared command frameworks can own wrappers). Hidden-help entries are included. Follow nextCursor.",
+            "List registered Dalamud commands and help text without executing handlers (includes hidden-help entries).",
             Json.Schema(("query", "string", "Optional case-insensitive command/help/assembly substring (max 128 characters).", false),
                 ("cursor", "integer", "Result offset (default 0).", false),
                 ("limit", "integer", "Page size 1-100 (default 30).", false)),
             args => Commands(svc, args));
         registry.Add("open_plugin_ui", "Open a loaded plugin's supported UI",
-            "Requests exactly one loaded plugin's public main/config UI callback through IExposedPlugin. " +
-            "Exact internalName or display name only; ambiguous loaded names and unavailable callbacks are refused. " +
-            "This opens UI only; requested=true does not prove a window appeared or a feature ran. Inspect addon/ImGui state afterward.",
+            "Open a loaded plugin's public main or config UI callback via IExposedPlugin (exact internal or display name only).",
             Json.SchemaWithEnum("ui", new[] { "main", "config" }, "Which supported UI to open (default main).", false,
                 ("pluginName", "string", "Exact plugin internal or display name.", true)),
             args => Open(svc, args), mutating: true);

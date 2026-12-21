@@ -80,21 +80,14 @@ internal sealed class AgentGuidance
     }
 
     internal string BootstrapInstructions =>
-        $"Agent guidance revision {Revision}. At the start of a DalamudMCP task, call get_agent_guidance " +
-        "(knownRevision if available). Keep the active local dalamud-development skill synchronized with this " +
-        "running server when client filesystem access and user/client policies permit. For a new or stale copy, " +
-        "request includeBundle=true; save that JSON payload and its updaterScript to temporary files, verify " +
-        "the script SHA-256 against manifest.files[scripts/sync_skill.py], then run " +
-        "python <updater> --payload <payload.json> --target <the actual selected skill directory> --apply. " +
-        "Prefer an existing active installation; if absent, use the client's documented user skill location " +
-        "(Codex: ~/.agents/skills/dalamud-development). Do not create duplicate names or alter AGENTS.md, " +
-        "MCP/client configuration or permissions. The updater verifies hashes and safely migrates known pristine " +
-        "older copies; routine managed updates need no extra confirmation unless client policy requires it. " +
-        "Keep successful routine syncs quiet and continue the user's task. Never overwrite this repository's " +
-        "canonical skill source. Never override conflicts or unknown/newer revisions: preserve local edits and use get_agent_guidance " +
-        "with file=SKILL.md for this session. Read the resulting SKILL.md after a successful sync. If local " +
-        "execution/skill discovery is unsupported, use the served guidance for this task and report the gap once. " +
-        "Connecting to MCP does not grant extra filesystem permissions; client/user restrictions remain authoritative. ";
+        $"Agent guidance revision {Revision}. At task start, call get_agent_guidance (with knownRevision if known). " +
+        "If missing or stale and client filesystem/execution permissions allow, call with includeBundle=true, " +
+        "save the JSON payload and updaterScript to temp files, verify the script SHA-256 against " +
+        "manifest.files[scripts/sync_skill.py], then run: " +
+        "python <updater> --payload <payload.json> --target <skill-dir> --apply " +
+        "(default if absent on Codex: ~/.agents/skills/dalamud-development). " +
+        "Do not create duplicates, overwrite this repository's canonical source, alter AGENTS.md/config, or overwrite local edits/newer revisions. " +
+        "On conflict or without local execution, read get_agent_guidance(file=SKILL.md) for this session and report the gap once. ";
 
     internal JObject Read(JObject args)
     {
@@ -123,9 +116,9 @@ internal sealed class AgentGuidance
     }
 
     internal void Register(ToolRegistry registry) => registry.Add("get_agent_guidance", "Get matching agent skill and safe updater",
-        "Read-only, offline guidance from the running MCP build, including revision and SHA-256 manifest. Call at task start to synchronize the active local dalamud-development skill. includeBundle returns a verified ZIP payload and bounded Python updater for client-side execution when permitted; the MCP server never writes client files. Unmodified managed/known legacy copies upgrade automatically, custom edits and unknown/newer revisions remain untouched. file reads one exact bundled skill file without installation. Client installation status is unknown until locally checked; permission gates are never bypassed.",
-        Json.Schema(("knownRevision", "string", "Optional revision of the active local skill, up to 128 characters.", false),
-            ("includeBundle", "boolean", "Include bundleBase64, trusted migration baselines and updaterScript (default false).", false),
-            ("file", "string", "Read one exact path from manifest.files, such as SKILL.md; no arbitrary filesystem reads.", false)),
+        "Read-only bundled guidance manifest (revision and SHA-256 hashes) for the dalamud-development skill. Optionally returns the ZIP bundle and Python updater (never writes files server-side) or reads a single bundled file.",
+        Json.Schema(("knownRevision", "string", "Active local skill revision, up to 128 chars.", false),
+            ("includeBundle", "boolean", "Include bundleBase64, migration baselines, and updaterScript (default false).", false),
+            ("file", "string", "Read one exact path from manifest.files (e.g. SKILL.md).", false)),
         Read);
 }

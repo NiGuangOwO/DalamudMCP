@@ -17,9 +17,7 @@ internal static unsafe class ListRowTools
             ("componentPath", "array of integer", "Exact scope ending in the renderer's owning List/TreeList node.", true),
             ("expectedAddonId", "integer", "Optional loaded-addon identity guard.", false));
         registry.Add("get_addon_list_row", "Read an observed native list row",
-            "Reads one observed ListItemRenderer's actual ListItemIndex, owning List/TreeList, selection, visibility and up to 16 direct text nodes. " +
-            "Discover the text and component path with list_addon_elements first. Renderer node IDs and AtkValue indices are NOT row indices. " +
-            "Read-only; no native calls. Only direct List/TreeList-owned renderers are supported.", Common(), args =>
+            "Read a ListItemRenderer's actual ListItemIndex, owning List/TreeList, selection, visibility, and direct text nodes (node IDs != row indices).", Common(), args =>
             {
                 var target = Resolve(args);
                 var result = ReadAt(target.Unit, target.ListNode, target.Row);
@@ -31,10 +29,7 @@ internal static unsafe class ListRowTools
         select["properties"]!["dryRun"] = new JObject { ["type"] = "boolean" };
         ((JArray)select["required"]!).Add("expectedIndex"); ((JArray)select["required"]!).Add("expectedText");
         registry.Add("activate_addon_list_row", "Activate an observed native list row",
-            "Selects the renderer's actual row index using the SDK list vtable, then emits one SDK ListItemClick to its uniquely registered owning addon. " +
-            "Requires exact expectedIndex and unique expectedText; rejects hidden/disabled/recycled renderers, pending layout, foreign listeners and unresolved SDK methods. " +
-            "dryRun validates without selecting. Activation may trigger travel or other addon actions, including when already selected: it is not idempotent. " +
-            "inputDispatched is not proof of the business outcome; inspect resulting addon/client state. No callback guessing.", select, args =>
+            "Select and click an observed List/TreeList row matching expectedIndex and expectedText (not idempotent; verify outcome before repeating).", select, args =>
             {
                 var index = NumericInputTools.Integer(args, "expectedIndex");
                 if (args["expectedText"]?.Type != JTokenType.String || string.IsNullOrEmpty(args.Value<string>("expectedText"))) throw new ToolException("nonempty string expectedText is required");

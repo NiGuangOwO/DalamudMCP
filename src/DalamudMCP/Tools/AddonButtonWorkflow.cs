@@ -50,11 +50,7 @@ internal static class AddonButtonWorkflow
             ("radius", "number", "Max distance from the player, 0.5–25 yalms", true));
 
         registry.AddAsync("click_addon_button_and_wait", "Click an observed native button and verify the result",
-            "Checks an exact visible, enabled labelled Button and an addon-owned registered ButtonClick event. " +
-            "Optionally guards an exact visible source text node; required for SelectYesno. " +
-            "Clicks at most once, then checks a fresh addon, source closure, or a settled destination. " +
-            "A pre-existing result is refused. Closure verifies only disappearance, not purchase, quest or duty success. " +
-            "If input was attempted and the result is unverified, inspect the game before retrying.",
+            "Click a visible, enabled labelled Button (SelectYesno requires sourceText) via its addon-owned ButtonClick and wait for a new addon, closure, or destination.",
             schema, async args =>
             {
                 var request = Request.Parse(args);

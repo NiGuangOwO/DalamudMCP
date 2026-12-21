@@ -31,9 +31,7 @@ internal sealed class CombatFrameTools : IDisposable
         actionIds["items"]!["minimum"] = 1;
         actionIds["items"]!["maximum"] = uint.MaxValue;
         registry.Add("get_combat_snapshot", "Read a same-frame combat snapshot",
-            "Reads player/current target, global recast, animation lock, cast and action queue in one framework frame. " +
-            "Optional action IDs add adjusted IDs, recast groups and charges; cooldown is not proof of usability. " +
-            "Includes UTC and monotonic capture clocks. No input, hooks or memory writes.",
+            "Read player/target, GCD, animation lock, cast, action queue, and optional recasts/statuses/gauge in one frame.",
             schema, args => Read(Parse(args)));
 
         var sampleSchema = (JObject)schema.DeepClone();
@@ -41,8 +39,7 @@ internal sealed class CombatFrameTools : IDisposable
         properties["frames"] = BoundedIntegerSchema(1, MaxFrames, 30, "Framework updates to observe, 1-120 (default 30).");
         properties["intervalFrames"] = BoundedIntegerSchema(1, 60, 1, "Read on the first update and every N updates thereafter, 1-60 (default 1).");
         registry.AddAsync("sample_combat_frames", "Sample combat state across framework frames",
-            "Returns one bounded, read-only series in the same schema as get_combat_snapshot. " +
-            "One request at a time, at most 120 updates or 10 seconds. Stops on login/area/player/job/PvP changes, timeout or listener stop; inspect complete and reason.",
+            "Sample get_combat_snapshot across framework updates (stops on zone/job/login/PvP change or timeout).",
             sampleSchema, Sample);
         svc.Framework.Update += OnUpdate;
     }

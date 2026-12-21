@@ -68,10 +68,7 @@ internal sealed unsafe class ItemHoldingsTools : IDisposable
             ["not"] = new JObject { ["required"] = new JArray("name") } },
             new JObject { ["required"] = new JArray("name"), ["not"] = new JObject { ["required"] = new JArray("itemId") } });
         registry.Add("search_item_holdings", "Search player item holdings",
-            "Find an item across carried bags/crystals, equipped gear, all current armoury slots, normal/premium chocobo saddlebags, " +
-            "and visited retainers' seven bags/crystals/equipment. Returns quantities, slot locations and per-container live/cached/unavailable coverage. " +
-            "Unvisited or unloaded storage is unknown, never zero. Read-only passive snapshots once per second; session-only, cleared on logout/reload. " +
-            "Visit each retainer's inventory to populate its snapshot. Does not open UI, access other characters or include market listings/dresser/armoire.",
+            "Search an item across bags/crystals, equipment, armoury, saddlebags, and visited retainers (session snapshots cleared on logout/reload; unvisited storage is unknown, not zero).",
             schema, Query);
         svc.Framework.Update += OnUpdate;
     }

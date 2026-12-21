@@ -16,10 +16,7 @@ internal sealed class NetworkPacketTools : IDisposable
     private readonly NetworkStartupUpdates startupUpdates;
     private PacketCapture? capture;
     private bool disposed;
-    internal const string Coverage = "Bounded in-process zone IPC observation, not TCP/PCAP or all lobby/chat traffic. " +
-        "Send means an attempted call, not server receipt. Opcode labels use region/direction-scoped FFXIVOpcodes data; " +
-        "table/client version compatibility and field semantics remain unverified. " +
-        "Read declaredLength/capturedLength/truncated and invalid/contention counters. Captures stay in memory until replaced or plugin unload.";
+    internal const string Coverage = "Zone IPC only (not TCP/PCAP/lobby/chat). Send is an attempted call, not server receipt; opcode labels and schemas are reference claims.";
 
     internal NetworkPacketTools(ToolRegistry registry, GameServices services)
     {
@@ -30,23 +27,11 @@ internal sealed class NetworkPacketTools : IDisposable
         startupUpdates = new NetworkStartupUpdates(() => schemaUpdates.CheckAsync(new JObject { ["force"] = true }),
             () => opcodeCatalog.CheckAtStartupAsync(), (name, message) => svc.Log.Information("[network updates] {Source}: {Summary}", name, message));
         registry.AddAsync("network_packet_schema_check_updates", "Check upstream packet schema updates",
-            "On-demand read-only check of fixed public npm latest metadata for the two elpis packages, " +
-            "GitHub's packet-structure directory content against a separately reviewed reference, and opcode-worker alias catalog content. " +
-            "Reports newer published versions, same-version integrity changes and reference/catalog differences separately. " +
-            "Reads a GitHub source ZIP as data without extraction/execution; downloads no npm package code and applies no definitions. " +
-            "Does not alter captures or certify compatibility. No login/mutation access required. " +
-            "Four parallel GETs off the game thread; 10-second deadline, 1 MiB metadata / 2 MiB source ZIP, " +
-            "512 structure files, 8 MiB uncompressed directory; no redirects or credentials. " +
-            "Successful results cache 5 minutes; partial/failed results 30 seconds. Read per-source status/errors; null means unknown, not up to date. " +
-            "Source-directory changes may be unpublished; comparison baseline is not an asserted npm release commit.",
+            "Read-only check of fixed upstream elpis npm metadata, GitHub structure directory, and opcode-worker catalog without applying updates. Null fields mean unknown.",
             Json.Schema(("force", "boolean", "Bypass the in-memory result cache, default false; concurrent checks are refused", false)),
             args => schemaUpdates.CheckAsync(args));
         registry.Add("network_opcode_lookup", "Look up zone opcode names",
-            "Looks up the supplied FFXIVOpcodes dataset by exact region, direction and numeric opcode, or searches names. " +
-            "Standalone lookup defaults to CN. Captures select their own dataset from the current world's region. " +
-            "send uses ClientZoneIpcType; receive uses ServerZoneIpcType. No cross-region/direction fallback. " +
-            "Labels are external table claims, not independently verified protocol semantics or client-version matches. " +
-            "Returns unknowns for explicit numeric queries and all candidates for aliases. Follow nextCursor.",
+            "Look up FFXIVOpcodes zone labels by region, direction, and opcode or name substring. No cross-region fallback; unknown numeric queries stay explicit.",
             Json.Schema(("region", "string", "Exact dataset region, default CN; current source includes Global, CN, KR, TW", false),
                 ("direction", "string", "send, receive or both (default both)", false),
                 ("opcodes", "array of integer", "Optional 0-65535 opcode allowlist, at most 64; explicit unknowns are returned", false),
@@ -55,32 +40,23 @@ internal sealed class NetworkPacketTools : IDisposable
                 ("count", "integer", "1-100, default 30", false)),
             args => opcodeCatalog.Snapshot().ForRegion(PacketAnalysis.Text(args, "region", "CN")).Lookup(args));
         registry.AddAsync("network_opcode_refresh", "Refresh the fixed opcode dataset",
-            "Downloads only https://cdn.jsdelivr.net/gh/karashiiro/FFXIVOpcodes@latest/opcodes.min.json. " +
-            "Bounded to 10 seconds and 1 MiB, validates before atomic cache replacement; failures preserve last-good labels. " +
-            "Runs off the game thread, without sending game data. Requires mutation access. " +
-            "Existing capture snapshots retain their original mapping; new captures use the refreshed dataset.",
+            "Fetch and atomically replace the cached FFXIVOpcodes JSON from jsDelivr (existing captures keep their pinned mapping).",
             Json.Schema(), _ => opcodeCatalog.RefreshAsync(), mutating: true);
         registry.Add("network_capture_start", "Start a bounded network capture",
-            "Installs observation hooks for zone IPC for 1-120 seconds (default 10) after validating the current native ABI. " +
-            "Pins the CN or Global opcode table from the current world's region when available. " +
-            "Requires login and mutation access. Refuses an active capture; replaces a completed capture. " +
-            "Stops on packet/byte limit, logout, mutation gate closure or unload. Filters are applied before payload copying. " + Coverage,
+            "Install zone IPC hooks after ABI validation (requires login); auto-stops on deadline, limit, logout, or unload. Pins the world's region opcode table. " + Coverage,
             Json.Schema(("direction", "string", "send, receive or both (default both)", false),
                 ("opcodes", "array of integer", "Optional numeric opcode allowlist, 0-65535, at most 64; omitted/empty means all", false),
                 ("durationSeconds", "integer", "1-120, default 10", false),
                 ("maxPackets", "integer", "1-4096, default 1000; capture stops when full", false),
                 ("maxBytesPerPacket", "integer", "32-4096, default 512; larger packets are explicitly truncated", false)), Start, mutating: true);
         registry.Add("network_capture_stop", "Stop network observation",
-            "Stops this exact capture and removes its hooks; retains copied packets for analysis. Idempotent within a session.",
+            "Stop this capture session and remove its hooks while retaining captured packets.",
             SessionSchema(), args => { RequireMutation(); var current = Current(args); Stop("requested"); return Status(); }, mutating: true);
         registry.Add("network_capture_status", "Network capture status",
-            "Read-only hook availability, active session, budgets, loss counters, opcode catalog/provenance, per-load startup update outcomes and SDK/build identity. " +
-            "Does not install hooks or trigger new update requests. Read startupUpdates per-source results/errors. " + Coverage,
+            "Return hook availability, active/last session, loss counters, opcode catalog, schema summary, and per-load startup update status. " + Coverage,
             Json.Schema(), _ => Status());
         registry.Add("network_packet_schema", "Inspect bundled packet schemas",
-            "Lists build-pinned elpis packet schemas and their exact FFXIVOpcodes aliases/directions. " +
-            "With exact name, pages that structure's fields; use a returned child structureId with the same name to inspect children. " +
-            "No hooks, scripts or HTTP. Metadata availability and client compatibility are separate; follow nextCursor.",
+            "List bundled elpis packet schemas or page a schema's fields (pass structureId with name for child structs).",
             Json.Schema(("name", "string", "Exact canonical schema name; omit to list schemas", false),
                 ("structureId", "string", "Child structure id returned by this schema; requires name", false),
                 ("direction", "string", "send, receive or both, default both", false),
@@ -88,25 +64,18 @@ internal sealed class NetworkPacketTools : IDisposable
                 ("cursor", "integer", "Schema or field offset 0-8192, default 0", false),
                 ("count", "integer", "1-100, default 30", false)), args => PacketSchemas.Bundled.Value.Lookup(args));
         registry.Add("network_capture_parse", "Parse a captured packet with a bundled schema",
-            "Selects a build-pinned elpis schema using this capture's unique opcode name, explicit provider alias and send/receive direction. " +
-            "Skips the verified capture header automatically (send 32, receive 16). Unknown/ambiguous names do not guess. " +
-            "Optional exact schemaName is a caller-selected interpretation, restricted to the matching zone direction. " +
-            "Returns paged flat field paths, offsets, raw values, enum labels and numeric display conversions; 64-bit integers are strings. " +
-            "Bounds are checked against declared/captured lengths and child layouts. Missing bytes/unsupported transforms are explicit. " +
-            "At most 8192 expanded fields, 128 returned per page. Length match never certifies patch compatibility or semantics.",
+            "Parse a captured packet using its pinned opcode schema (or explicit schemaName), skipping capture headers automatically (send 32, receive 16). Returns paged flat fields; unknown/ambiguous names are not guessed.",
             PacketSchema(("schemaName", "string", "Optional exact canonical schema name; omit for automatic name/alias selection", false),
                 ("cursor", "integer", "Expanded field cursor 0-8192, default 0", false),
                 ("count", "integer", "1-128, default 40", false)), args => PacketSchemas.Bundled.Value.Parse(Packet(args), args));
         registry.Add("network_capture_list", "List captured network packets",
-            "Lists packet metadata in capture order without draining. Use sessionId from start/status and lastId as afterId; " +
-            "hasMore refers to currently retained matching packets. Capture may still be running.",
+            "Page retained packet metadata in capture order without draining; pass lastId as afterId.",
             SessionSchema(("afterId", "integer", "Exclusive packet cursor, default 0", false),
                 ("count", "integer", "1-100, default 30", false),
                 ("direction", "string", "send, receive or both (default both)", false),
                 ("opcodes", "array of integer", "Optional numeric opcode filter; at most 64", false)), List);
         registry.Add("network_capture_read", "Read captured packet bytes",
-            "Returns bounded hex and ASCII rows from an owned packet copy. Offset zero is the captured layout's header, not the payload. " +
-            "Inspect layout/header size before declaring fields. At most 1024 bytes per call; follow nextOffset.",
+            "Return hex/ASCII dump from a captured packet; offset 0 is the capture header, not the payload.",
             PacketSchema(("offset", "integer", "Byte offset 0-4096, default 0", false),
                 ("count", "integer", "Bytes 1-1024, default 256", false)),
             args => PacketAnalysis.Read(Packet(args), PacketAnalysis.Int(args, "offset", 0, 0, 4096), PacketAnalysis.Int(args, "count", 256, 1, 1024)));
@@ -130,13 +99,10 @@ internal sealed class NetworkPacketTools : IDisposable
         };
         ((JArray)decode["required"]!).Add("fields");
         registry.Add("network_capture_decode", "Decode a caller-declared packet layout",
-            "Interprets captured bytes using 1-64 declared fields, with bounds checks and little/big endian. " +
-            "No code evaluation, native pointer dereference or automatic protocol inference. 64-bit integers are decimal strings; " +
-            "nonfinite floats are strings. Missing captured bytes and invalid UTF-8 are explicit. Total field coverage <=4096 bytes.",
+            "Decode captured bytes with 1-64 caller-declared fields (no automatic header skipping; 64-bit ints as strings).",
             decode, args => PacketAnalysis.Decode(Packet(args), args));
         registry.Add("network_capture_compare", "Compare two captured packets",
-            "Byte differences between two packets in the same session. Missing captured bytes appear as null, not zero. " +
-            "Does not establish field meaning or equality of uncaptured tails. At most 256 byte positions per call.",
+            "Return byte diffs between two packets in the same session (uncaptured bytes appear as null).",
             SessionSchema(("leftPacketId", "integer", "Left retained packet id", true),
                 ("rightPacketId", "integer", "Right retained packet id", true),
                 ("offset", "integer", "Offset 0-4096, default 0", false),

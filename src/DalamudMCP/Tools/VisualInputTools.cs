@@ -27,7 +27,7 @@ internal static class VisualInputTools
         {
             lock(sync)return frames.TryGetValue(id,out var frame)&&DateTime.UtcNow-frame.Captured<TimeSpan.FromSeconds(60)?frame:throw new ToolException("Screenshot reference expired or belongs to a previous MCP instance");
         }
-        registry.AddAsync("capture","Capture and crop game pixels","Captures the restored game window client area in a separate Windows Graphics Capture process, including plugin UI drawn into that window. Returns native MCP image content and a screenshot reference. region crops image pixels; screenshot reuses the same cached image without another capture. Cache: 4 images, 64 MiB, 60 seconds. Native addon text should still use read_addon_text first.",
+        registry.AddAsync("capture","Capture and crop game pixels","Capture the restored game window client area (including plugin UI) via Windows Graphics Capture, or crop a cached screenshot reference (4 images, 64 MiB, 60s). Use read_addon_text for native UI text.",
             Json.Schema(("screenshot","string","Optional cached screenshot reference",false),("region","object","Integer x,y,width,height in image pixels",false),("maxDimension","integer","256..3840, default 1600; never enlarges",false)),async args=>
             {
                 Frame frame;
@@ -70,7 +70,7 @@ internal static class VisualInputTools
         var schema=Json.SchemaWithEnum("action",new[]{"Play","Command"},"Operation",true,("target","string","Dear ImGui plugin UI only; defaults to plugin",false),("screenshot","string","Optional capture reference for image-pixel coordinates; at most 15 seconds old",false),("actions","array","Structured Dear ImGui actions",false),("command","string","Exact discovered slash command",false),("expectedWindow","string","Exact observed plugin window guard",false));
         ((JObject)schema["properties"]!)["actions"]=actionSchema;
         schema["properties"]!["target"]!["enum"] = new JArray("plugin");
-        registry.AddAsync("input","Play structured plugin input","Dear ImGui only: move/click/double_click/drag/scroll/key/text/wait use owned frame-based input. Human input preempts playback. Screenshot coordinates are mapped; stale/resized viewports are refused. Command runs an exact discovered slash command. Native game UI requires a game callback or a supported native UI operation. Discover the addon and add a verified adapter for missing actions. Completion proves dispatch only; inspect resulting state.",schema,async args=>
+        registry.AddAsync("input","Play structured plugin input","Dear ImGui only (Play) or exact slash command (Command). Preempted by user input; screenshot references map pixels to viewport (max 15s old). For native game UI, use callbacks or typed adapters.",schema,async args=>
         {
             lifetime.ThrowIfCancellationRequested();
             if (args["target"] is { } target && (target.Type != JTokenType.String || target.Value<string>() != "plugin"))

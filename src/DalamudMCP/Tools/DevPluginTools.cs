@@ -25,27 +25,24 @@ internal static partial class DevPluginTools
     {
         RegisterManagement(registry, svc);
         registry.Add("get_dev_plugin_state", "Inspect a local development plugin",
-            "Read-only inspection by exact absolute DLL path: registered path, lifecycle state, AutomaticReload, file and loaded assembly MVID, and buildMatches. Does not scan, load, save configuration or change auto-reload. A matching snapshot is not the 750ms readiness barrier; use wait_for_dev_plugin after building. Supports inspection of the MCP host.",
+            "Inspect a local dev plugin by exact DLL path: registration, lifecycle state, autoReload, file/loaded MVID, and buildMatches.",
             Json.Schema(("filePath", "string", "Absolute path to the local plugin DLL.", true)),
             args => Inspect(svc, args));
         registry.AddAsync("wait_for_dev_plugin", "Wait for a development plugin build",
-            "Read-only build barrier. Pins the DLL MVID and waits for the exact registered developer plugin to load that build and stay loaded for 750ms. Re-resolves the instance each poll. Never calls LoadAsync, scans, saves or changes AutomaticReload; works with mutations disabled. Use when get_dev_plugin_state reports autoReload=true instead of load_dev_plugin. Returns status=ready/timeout and buildVerified; timeout is not readiness. Supports the MCP host only when it is already running; a host reload disconnects this request, so reconnect and check /health.buildMvid.",
+            "Read-only build barrier: waits until the registered dev plugin loads the pinned DLL MVID and stays loaded for 750ms. Use when autoReload=true; MCP host reload disconnects this call.",
             Json.Schema(("filePath", "string", "Absolute path to the local plugin DLL.", true),
                 ("expectedBuildMvid", "string", "Optional exact MVID guard from the finished DLL; otherwise pins its MVID at request start.", false),
                 ("buildWaitMs", "integer", "Read-only wait, 1000-30000ms (default 15000).", false)),
             args => Wait(svc, args));
         registry.AddAsync("load_dev_plugin", "Register and load a local development plugin",
-            "Registers/loads a local DLL, verifies its running MVID for 750ms and saves its enabled preference in Dalamud's plugin profiles. The startup switch is preserved. Prefer get_dev_plugin_state then wait_for_dev_plugin when auto-reload is enabled and only build verification is needed. Existing auto-reload settings are preserved unless autoReload is explicitly provided; new registrations default to true. An auto-reloading plugin already loaded or transitioning is awaited without scan/LoadAsync. Does not force reload a loaded obsolete build. A same-name repository plugin must first be disabled with disable_repository_plugin and verified unloaded; its installation is preserved. Conflicting developer paths and loading the MCP host itself are refused.",
+            "Register/load a local dev DLL, verify its MVID for 750ms, and save enabled preference (preserving startOnBoot). Omitted autoReload preserves existing settings; new registrations default true. Disable any enabled same-name online plugin first.",
             Json.Schema(
                 ("filePath", "string", "Absolute path to a local plugin DLL with a sibling JSON manifest.", true),
                 ("autoReload", "boolean", "Explicitly change auto-reload; omitted preserves existing settings, new registrations default true.", false),
                 ("buildWaitMs", "integer", "Wait for the matching loaded build, 1000-30000ms (default 15000).", false)),
             args => Load(svc, args), mutating: true);
         registry.AddAsync("reload_dev_plugin", "Reload one registered development plugin",
-            "Explicitly reloads a loaded developer plugin by exact path using Dalamud's lifecycle. " +
-            "Verifies a fresh loaded assembly and the finished DLL MVID for 750ms. " +
-            "Never changes the watcher or registration; refuses this MCP host. " +
-            "A timeout is not cancellation of an in-flight reload. Child assemblies loaded by a wrapper need their own evidence.",
+            "Reload a loaded dev plugin by exact DLL path and verify a new assembly instance matching the DLL MVID for 750ms (refuses MCP host).",
             Json.Schema(
                 ("filePath", "string", "Exact absolute DLL path of a loaded development plugin.", true),
                 ("expectedBuildMvid", "string", "Optional exact finished DLL MVID.", false),

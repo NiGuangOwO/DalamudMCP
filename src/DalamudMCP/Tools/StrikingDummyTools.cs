@@ -30,12 +30,7 @@ internal sealed class StrikingDummyTools(GameServices svc, CancellationToken lif
             ("dryRun", "boolean", "Default true; validate target and read local enmity without submitting the command.", false));
         schema["properties"]!["dryRun"]!["default"] = true;
         registry.AddAsync("reset_striking_dummy_enmity", "Reset enmity towards one striking dummy",
-            "Submits the native game command for one exact live ordinary striking dummy. Requires its game object ID, base ID and territory. " +
-            "Uses the local enemy list and does not open menus or change the selected target. Default dry run submits nothing. " +
-            "Set dryRun=false to submit once if the dummy is on that list. An absent entry is a no-op. " +
-            "Require confirmed=true to verify that this dummy left the local enemy list. Other enemies can keep the player in combat. " +
-            "Duty instances, including Stone, Sky, Sea, are refused. A timeout after dispatch is unconfirmed. " +
-            "nativeReturn is the SDK call's raw boolean; use confirmed for the outcome.",
+            "Submit the native enmity-reset command for one ordinary striking dummy (refuses duty instances like Stone, Sky, Sea; defaults dryRun=true). Require confirmed=true to verify removal from the enemy list.",
             schema, tools.Reset, mutating: true);
     }
 

@@ -20,11 +20,7 @@ internal static unsafe class MapTools
         schema["properties"]!["maxMarkers"]!["minimum"] = 1;
         schema["properties"]!["maxMarkers"]!["maximum"] = 132;
         registry.Add("get_map_state", "Read current and selected map state",
-            "Reads the map agent's current/selected map and territory ids, size factors, offsets, title, and a bounded page " +
-            "of static map markers (icon ids, data keys, native coordinates and optional subtext). Coordinates are raw " +
-            "MapMarkerBase.X/Y, NOT world coordinates or player map coordinates; do not pass them to movement tools. " +
-            "This is not a complete inventory of quests, dynamic objects, flags or temporary markers. Hidden-map selection " +
-            "is cached state; inspect mapVisible/mapReady. No map opening, marker clicking, travel or input.", schema, args =>
+            "Read current/selected map and territory IDs, size factors, offsets, title, and static markers (native MapMarkerBase.X/Y, not world coordinates).", schema, args =>
             {
                 var offset = Integer(args, "markerOffset", 0, 0, 132);
                 var max = Integer(args, "maxMarkers", 40, 1, 132);

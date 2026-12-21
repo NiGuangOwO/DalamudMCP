@@ -10,10 +10,7 @@ internal static class TetherTools
 {
     internal static void Register(ToolRegistry registry, GameServices svc) => registry.Add(
         "get_character_tethers", "Read current character tether connections",
-        "Copies the selected character's native tether slots and optionally scans loaded characters for incoming links. " +
-        "Preserves full 64-bit GameObjectId values as strings, source slot, tether ID and raw progress byte. " +
-        "Targets may be unresolved. At most 2048 object slots are scanned and 100 edges returned; inspect complete, unknownSources and truncated. " +
-        "An empty result is a current supported-character snapshot, not a history of mechanics. No hooks, actions or memory writes.",
+        "Read a character's native tether slots (and optional incoming links across up to 2048 objects; 64-bit GameObjectId as strings). Check complete, unknownSources, and truncated.",
         Json.SchemaWithEnum("direction",new[]{"both","outgoing","incoming"},"Connections relative to the selected character (default both).",false,
             ("gameObjectId","string","Exact decimal or 0x-prefixed full gameObjectId from object discovery; defaults local player.",false),
             ("maxResults","integer","Maximum edges, 1..100 (default 50).",false)), args => Read(svc,args));

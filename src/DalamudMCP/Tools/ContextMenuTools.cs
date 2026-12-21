@@ -19,11 +19,7 @@ internal static unsafe class ContextMenuTools
     public static void Register(ToolRegistry registry)
     {
         registry.Add("get_inventory_context", "Read the open inventory item's context",
-            "Reads the live inventory context agent's owning addon, container, slot and item identity only while " +
-            "its ContextMenu is visibly open. Validates the target InventoryItem against the context's container/slot. " +
-            "Unknown/dummy/unreadable targets remain unavailable. No menu selection or item operation. Match the " +
-            "returned container/slot with get_inventory before selecting an entry; nativeItemId/nativeFlags are " +
-            "the raw SDK fields, not Dalamud's quality-encoded item id.", Json.Schema(), _ => Read());
+            "Read the open ContextMenu's owning addon, container, slot, and raw native item identity (match container/slot with get_inventory before selecting).", Json.Schema(), _ => Read());
         var schema = Json.Schema(
             ("addon", "string", "Exact loaded ordinary carried-bag grid name; see enum.", true),
             ("nodeId", "integer", "DragDrop component node id from list_addon_elements.", true),
@@ -33,11 +29,7 @@ internal static unsafe class ContextMenuTools
         schema["properties"]!["addon"]!["enum"] = new JArray(SupportedAddons);
         registry.Add(
         "open_addon_context_menu", "Request a native DragDrop context menu",
-        "Sends one right-button DragDropClick through the loaded addon's uniquely registered event, using " +
-        "the installed SDK drag/drop event-data layout. Only visible, enabled DragDrop controls owned by the " +
-        "resolved node in an allowlisted ordinary carried-bag grid are supported. Discover nodeId/componentPath first. No drag, item use, left click, " +
-        "menu entry selection or callback guessing. dryRun validates and reports the event without input. " +
-        "requested/dispatched do not prove a menu appeared: inspect ContextMenu and its actual item afterward.",
+        "Send one right-button DragDropClick to an allowlisted carried-bag DragDrop node to open its ContextMenu (inspect get_inventory_context afterward).",
         schema,
         Open, mutating: true);
     }

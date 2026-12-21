@@ -37,8 +37,7 @@ internal static class NavTools
         registry.Add(
             "get_position",
             "Get position",
-            "Cheap read of where the character is: world x/y/z in yalms, rotation, compass bearing " +
-            "and zone. Use this instead of get_local_player when only navigation state matters.",
+            "Cheap read of player world position (x/y/z), rotation, bearing, and zone.",
             Json.Schema(
                 ("towardGameObjectId",
                     "string",
@@ -49,9 +48,7 @@ internal static class NavTools
         registry.Add(
             "move_to_position",
             "Move to position",
-            "Walks to raw world coordinates, snapping the requested point onto the navigation mesh " +
-            "first. Prefers Navex when available and ready, with vnavmesh fallback. Reports the " +
-            "destination actually used, provider, and whether pathfinding started.",
+            "Start Navex (or vnavmesh fallback) movement to world coordinates without waiting for arrival.",
             Json.Schema(
                 ("x", "number", "World X in yalms (east is +X)", true),
                 ("y", "number", "World Y in yalms (height)", true),
@@ -63,8 +60,7 @@ internal static class NavTools
         registry.Add(
             "stop_movement",
             "Stop movement",
-            "Cancels the active Navex or vnavmesh auto-move. Probes the known candidate stop entry points and " +
-            "reports which one existed; when none does it says so instead of claiming the walk ended.",
+            "Cancel active Navex or vnavmesh movement and report which stop entry point was invoked.",
             Json.Schema(),
             args => StopMovement(svc, args),
             mutating: true);

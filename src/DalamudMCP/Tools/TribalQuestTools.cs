@@ -19,9 +19,7 @@ internal static unsafe class TribalQuestTools
 
     public static void Register(ToolRegistry registry, GameServices svc) => registry.Add(
         "get_tribal_quest_state", "Read tribal reputation and daily allowance",
-        "Reads the installed SDK quest manager's remaining tribal allowance, all named BeastTribe sheet rows, " +
-        "guarded reputation work records and daily quest slots. Reports raw rank/value and sheet maximum; unknown ranks " +
-        "remain unknown. Does not accept quests, advance rank or call third-party plugins. Read-only.",
+        "Read remaining tribal quest allowance, BeastTribe reputation ranks/values, and daily quest slots.",
         Json.Schema(), _ => Read(svc));
 
     private static object Read(GameServices svc)

@@ -50,10 +50,7 @@ internal static class CallbackTools
         registry.Add(
             "fire_addon_callback",
             "Dispatch a verified native addon callback",
-            "Calls AtkUnitBase.FireCallback on one exact visible, ready addon using a known AtkValue contract. Prefer a typed adapter if available. " +
-            "Discover the exact addon name and ID, and obtain the callback payload from an observed or documented contract. " +
-            "dryRun validates target, payload shape and the SDK entry point; it cannot infer or certify the addon's callback semantics. " +
-            "Do not guess callback numbers or use virtual keys if no adapter exists. Read resulting UI state after dispatch.",
+            "Call AtkUnitBase.FireCallback on a visible, ready addon with a verified AtkValue payload (prefer typed adapters; dryRun validates target/shape only).",
             callbackSchema,
             args => FireAddonCallback(args),
             mutating: true);
@@ -61,14 +58,14 @@ internal static class CallbackTools
         registry.Add(
             "get_contents_finder_state",
             "Read duty finder state",
-            "Reads the highlighted duty, checked queue entries, queue state and current content finder condition id. Use checkedDuties to verify that a duty was checked before queueing.",
+            "Return highlighted duty, checked queue entries (checkedDuties), queue state, and current ContentFinderCondition ID.",
             Json.Schema(),
             _ => ContentsFinderState());
 
         registry.Add(
             "open_duty_finder_duty",
             "Open a duty in the duty finder",
-            "Opens and highlights a duty with AgentContentsFinder.OpenRegularDuty, optionally setting unrestricted party first. The highlight updates asynchronously and does not check the duty for queueing. Poll get_contents_finder_state, then use check_duty_finder_duty.",
+            "Open and highlight a duty via AgentContentsFinder.OpenRegularDuty (does not check it for queueing; use check_duty_finder_duty next).",
             Json.Schema(
                 ("cfc", "integer", "ContentFinderCondition row id of the duty to select, for example 290.", true),
                 ("unrestricted", "boolean", "Set the unrestricted party (undersized) flag before selecting. Omit to leave it untouched.", false),
@@ -79,7 +76,7 @@ internal static class CallbackTools
         registry.Add(
             "check_duty_finder_duty",
             "Check the highlighted Duty Finder duty",
-            "Checks one regular duty whose highlighted ContentFinderCondition ID and native row label both match. Start with dryRun (default true). Refuses to change any existing different selection. Verifies the result against the native checked entries. Does not join or accept a duty.",
+            "Check the highlighted regular duty matching cfc and expectedName (defaults dryRun=true; refuses to overwrite a different selection; does not queue).",
             Json.Schema(
                 ("addonId", "integer", "Exact visible ContentsFinder addon id from get_contents_finder_state.", true),
                 ("cfc", "integer", "Exact highlighted regular ContentFinderCondition row id.", true),
@@ -91,7 +88,7 @@ internal static class CallbackTools
         registry.Add(
             "get_duty_list",
             "Read the duty finder duty list",
-            "Walks the duty finder's duty list component (AddonContentsFinder.DutyList) and reports every entry the native list is holding: the category headers, their nested duties, the selected row index and the callback that would toggle the selected group open. Use this to drive the list by index instead of by screen coordinate.",
+            "List entries in AddonContentsFinder.DutyList with category headers, nested duties, and selected row index.",
             Json.Schema(
                 ("addon", "string", "Name of the loaded duty finder addon. Defaults to ContentsFinder.", false),
                 ("addonId", "integer", "Raw addon id of the duty finder window, used when the name is ambiguous.", false),
@@ -102,7 +99,7 @@ internal static class CallbackTools
         registry.Add(
             "select_duty_list_group",
             "Toggle the selected duty list group",
-            "Dispatches the legacy ContentsFinder list callback 3 with the ordinal of the highlighted row's section. This does not verify any change. Use check_duty_finder_duty to check a regular duty for queueing.",
+            "Dispatch legacy ContentsFinder callback 3 to toggle the selected duty group (use check_duty_finder_duty to check a duty).",
             Json.Schema(
                 ("addon", "string", "Name of the loaded duty finder addon. Defaults to ContentsFinder.", false),
                 ("addonId", "integer", "Raw addon id of the duty finder window, used when the name is ambiguous.", false),

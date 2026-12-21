@@ -9,11 +9,7 @@ internal static unsafe class NumericInputTools
 {
     public static void Register(ToolRegistry registry) => registry.Add(
         "set_addon_numeric_input", "Set one native numeric input",
-        "Sets a visible, enabled native NumericInput through the installed SDK SetValue path. Reads the " +
-        "control's current value and live Min/Max, refuses out-of-range values, and returns actual readback. " +
-        "Discover nodeId/componentPath first; dryRun previews without editing. expectedValue/expectedAddonId " +
-        "optionally guard observed state. Identical values send no edit. Does not press Enter, confirm a " +
-        "quantity dialog, select a menu entry or synthesize an addon callback. Inspect resulting UI separately.",
+        "Set a visible, enabled native NumericInput within its live Min/Max via SDK SetValue and return actual readback (does not press Enter or confirm dialogs).",
         Json.Schema(
             ("addon", "string", "Exact loaded native addon name.", true),
             ("nodeId", "integer", "NumericInput node id from list_addon_elements.", true),

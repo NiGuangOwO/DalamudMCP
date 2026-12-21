@@ -28,16 +28,16 @@ internal sealed class AddonProbeTools : IDisposable
             ("componentPath", "array of integer", "Exact component path from list_addon_elements, outermost first (0-40 ids). Empty means top-level. Do not combine with componentId.", false),
             ("nodeIds", "array of integer", "Top-level UldManager node ids (1-32 unique ids). Component children are deliberately excluded to avoid ambiguous ids.", true));
         registry.Add("get_addon_node_snapshot", "Read precise addon node state",
-            "Reads local and screen geometry, native transform matrices, origins, parent ids, effective visibility, node addresses, animation timelines and the addon's scalar values together on the framework thread. Image nodes also report a guarded selected atlas part/UV rectangle and typed asset metadata; partId/assetId are local identifiers, not text or global icon IDs. visible includes addon/parent/component scopes; selfVisible is the node's own flag. Unreadable or cyclic ancestry reports visible=null. No input or memory writes.",
+            "Snapshot node geometry, transforms, effective visibility (plus selfVisible), addresses, animations, AtkValues, and Image atlas-part metadata.",
             schema, Read);
         var traceSchema = (JObject)schema.DeepClone();
         ((JObject)traceSchema["properties"]!).Add("frames", new JObject { ["type"] = "integer", ["description"] = "Number of frames to observe, 1-600 (default 180)." });
         ((JObject)traceSchema["properties"]!).Add("intervalFrames", new JObject { ["type"] = "integer", ["description"] = "Sample every N frames, 1-60 (default 1)." });
         registry.AddAsync("sample_addon_nodes", "Sample addon nodes over consecutive frames",
-            "Collects frame-aligned snapshots without blocking the game. One sampler at a time, 600 frames maximum, 20 second timeout. Stops if the addon closes or changes identity; unload cancels and removes the listener.",
+            "Sample addon node snapshots over consecutive frames (one sampler at a time; stops on close/identity change).",
             traceSchema, args => Sample(args));
         registry.AddAsync("click_addon_when_node_matches", "Click once when a node reaches a width range",
-            "Observes each framework frame and dispatches one UI event on a width range, transformed node alignment, or local rotation range. Default right-edge/center matching preserves gauge behavior; matchAxis x/y compares configurable node anchors for moving controls. Position matching rejects rotated/reflected geometry; rotation matching uses explicit local radians without wraparound. The clicked control must be visible and enabled. Integer addon-value guards are checked in the same frame. Bounded to 600 frames / 20 seconds; replacement and disabling mutating tools cancel the request. This tool does not press-and-hold: callers starting movement must handle timeout/stop themselves.",
+            "Watch frames and dispatch one UI event when a node matches a width range, transformed x/y anchor, or local rotation range (same-frame AtkValue guard supported; no press-and-hold).",
             Json.Schema(
                 ("addon", "string", "Exact internal addon name.", true),
                 ("observeNodeId", "integer", "Top-level node whose width is observed.", true),
