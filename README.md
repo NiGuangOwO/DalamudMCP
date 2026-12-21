@@ -8,6 +8,7 @@
     <a href="https://github.com/NiGuangOwO/DalamudMCP/releases"><img src="https://img.shields.io/github/downloads/NiGuangOwO/DalamudMCP/total?style=flat-square&amp;color=16a34a" alt="GitHub Release downloads" title="GitHub Release asset download requests" /></a>
     <a href="https://github.com/NiGuangOwO/DalamudMCP/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflows/build.yml/badge.svg" alt="Build status" /></a>
     <a href="src/DalamudMCP/DalamudMCP.csproj"><img src="https://img.shields.io/badge/Dalamud_API-15-6366f1?style=flat-square" alt="Dalamud API 15" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
   </p>
   <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
   <p><a href="#quick-start">Quick start</a> · <a href="#try-it">Try it</a> · <a href="docs/tool-reference.md">Tool reference</a> · <a href="#documentation">Documentation</a></p>
@@ -161,5 +162,17 @@ dotnet build src/DalamudMCP/DalamudMCP.csproj -c Release
 ```
 
 Prefers an installed CN Dalamud directory, then the SDK default (`DALAMUD_HOME` overrides). See [development.md](docs/development.md) and [releasing.md](docs/releasing.md).
+
+## License
+
+Original DalamudMCP source code is licensed under the [MIT License](LICENSE).
+
+Bundled third-party data and runtime dependencies remain under their own licenses:
+- `FFXIVOpcodes`, `FFXIVClientStructs`, and `ECommons`: MIT
+- `elpis` packet schemas: GPL-3.0-only
+- `ffxiv-opcode-worker` alias catalog: AGPL-3.0
+- Dalamud runtime/SDK: GPL-3.0
+
+See [src/DalamudMCP/Network/Data/](src/DalamudMCP/Network/Data/) and [src/DalamudMCP/licenses/](src/DalamudMCP/licenses/) for bundled notices.
 
 [Open an issue](https://github.com/NiGuangOwO/DalamudMCP/issues) · [Releases](https://github.com/NiGuangOwO/DalamudMCP/releases)

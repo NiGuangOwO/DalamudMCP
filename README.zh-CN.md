@@ -8,6 +8,7 @@
     <a href="https://github.com/NiGuangOwO/DalamudMCP/releases"><img src="https://img.shields.io/github/downloads/NiGuangOwO/DalamudMCP/total?style=flat-square&amp;color=16a34a" alt="GitHub Release 下载量" title="GitHub Release 附件下载请求总数" /></a>
     <a href="https://github.com/NiGuangOwO/DalamudMCP/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflows/build.yml/badge.svg" alt="构建状态" /></a>
     <a href="src/DalamudMCP/DalamudMCP.csproj"><img src="https://img.shields.io/badge/Dalamud_API-15-6366f1?style=flat-square" alt="Dalamud API 15" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT 许可" /></a>
   </p>
   <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
   <p><a href="#快速开始">快速开始</a> · <a href="#示例任务">示例任务</a> · <a href="docs/tool-reference.zh-CN.md">工具参考</a> · <a href="#文档导航">文档导航</a></p>
@@ -161,5 +162,17 @@ dotnet build src/DalamudMCP/DalamudMCP.csproj -c Release
 ```
 
 默认优先选择国服 Dalamud 目录，其次 SDK 默认路径（可通过 `DALAMUD_HOME` 覆盖）。详见 [development.zh-CN.md](docs/development.zh-CN.md) 与 [releasing.md](docs/releasing.md)。
+
+## 许可
+
+DalamudMCP 原创源码采用 [MIT 许可证](LICENSE)。
+
+内嵌的第三方数据及运行时依赖仍遵循各自的独立许可：
+- `FFXIVOpcodes`、`FFXIVClientStructs`、`ECommons`：MIT
+- `elpis` 包体结构：GPL-3.0-only
+- `ffxiv-opcode-worker` 别名目录：AGPL-3.0
+- Dalamud 运行时与 SDK：GPL-3.0
+
+完整声明见 [src/DalamudMCP/Network/Data/](src/DalamudMCP/Network/Data/) 与 [src/DalamudMCP/licenses/](src/DalamudMCP/licenses/)。
 
 [提交问题](https://github.com/NiGuangOwO/DalamudMCP/issues) · [发行版](https://github.com/NiGuangOwO/DalamudMCP/releases)
