@@ -16,52 +16,36 @@ internal static class ImGuiMetricsTools
     private const int MaxNameBytes = 512;
     private const int MaxMeshIndices = 16_384;
 
-    public static void Register(ToolRegistry registry)
+    internal static object ReadLayout(ImGuiContextPtr context, JObject args)
     {
-        registry.AddAsync("imgui_metrics", "Read Dear ImGui frame metrics",
-            "Return completed-frame Dear ImGui counters and per-viewport display bounds, draw list, index, and vertex totals.",
-            Json.Schema(), _ => ImGuiInputTools.ReadRenderedFrame(ReadMetrics));
-
-        var schema = Json.Schema(
-            ("windowId", "integer", "Exact window ID from imgui_windows", true),
-            ("childOffset", "integer", "Offset in this frame's direct child windows and popups", false),
-            ("childLimit", "integer", "Maximum child windows to return (default 16, max 32)", false),
-            ("drawCommandOffset", "integer", "Offset in the submitted window draw list's commands", false),
-            ("drawCommandLimit", "integer", "Maximum draw commands to inspect (default 0, max 64)", false),
-            ("includeMeshBounds", "boolean", "Inspect vertex bounds and clip overlap for the requested draw commands, within an index budget", false));
-        SetRange(schema, "windowId", uint.MaxValue);
-        SetRange(schema, "childOffset", int.MaxValue, 0);
-        SetRange(schema, "childLimit", 32, 16);
-        SetRange(schema, "drawCommandOffset", int.MaxValue, 0);
-        SetRange(schema, "drawCommandLimit", 64, 0);
-        schema["properties"]!["includeMeshBounds"]!["default"] = false;
-
-        registry.AddAsync("imgui_window_layout", "Inspect a Dear ImGui window's layout and draw commands",
-            "Return a Dear ImGui window's layout/clip rects, padding, scroll, children, and optional draw-command clip/mesh bounds for one completed frame.", schema,
-            args =>
+        var query = new LayoutQuery((uint)ReadInt(args, "windowId", uint.MaxValue),
+            (int)ReadInt(args, "childOffset", int.MaxValue, 0), (int)ReadInt(args, "childLimit", 32, 16),
+            (int)ReadInt(args, "drawCommandOffset", int.MaxValue, 0), (int)ReadInt(args, "drawCommandLimit", 64, 0),
+            args["includeMeshBounds"] switch
             {
-                var query = new LayoutQuery((uint)ReadInt(args, "windowId", uint.MaxValue),
-                    (int)ReadInt(args, "childOffset", int.MaxValue, 0), (int)ReadInt(args, "childLimit", 32, 16),
-                    (int)ReadInt(args, "drawCommandOffset", int.MaxValue, 0), (int)ReadInt(args, "drawCommandLimit", 64, 0),
-                    args["includeMeshBounds"] switch
-                    {
-                        null => false,
-                        { Type: JTokenType.Boolean } token => token.Value<bool>(),
-                        _ => throw new ToolException("includeMeshBounds must be a boolean."),
-                    });
-                return ImGuiInputTools.ReadRenderedFrame(context => ReadWindow(context, query));
+                null => false,
+                { Type: JTokenType.Boolean } token => token.Value<bool>(),
+                _ => throw new ToolException("includeMeshBounds must be a boolean."),
             });
+        return ReadWindow(context, query);
     }
 
-    private sealed record LayoutQuery(uint WindowId, int ChildOffset, int ChildLimit, int CommandOffset, int CommandLimit, bool MeshBounds);
+    internal static LayoutQuery ParseLayoutQuery(JObject args) => new(
+        (uint)ReadInt(args, "windowId", uint.MaxValue),
+        (int)ReadInt(args, "childOffset", int.MaxValue, 0),
+        (int)ReadInt(args, "childLimit", 32, 16),
+        (int)ReadInt(args, "drawCommandOffset", int.MaxValue, 0),
+        (int)ReadInt(args, "drawCommandLimit", 64, 0),
+        args["includeMeshBounds"] switch
+        {
+            null => false,
+            { Type: JTokenType.Boolean } token => token.Value<bool>(),
+            _ => throw new ToolException("includeMeshBounds must be a boolean."),
+        });
 
-    private static void SetRange(JObject schema, string name, long maximum, int? defaultValue = null)
-    {
-        var property = schema["properties"]![name]!;
-        property["minimum"] = 0;
-        property["maximum"] = maximum;
-        if (defaultValue is int value) property["default"] = value;
-    }
+    internal static object ReadWindowLayout(ImGuiContextPtr context, LayoutQuery query) => ReadWindow(context, query);
+
+    internal sealed record LayoutQuery(uint WindowId, int ChildOffset, int ChildLimit, int CommandOffset, int CommandLimit, bool MeshBounds);
 
     private static long ReadInt(JObject args, string name, long max, long? fallback = null)
     {
@@ -79,7 +63,7 @@ internal static class ImGuiMetricsTools
         ["multiViewportEnabled"] = (context.ConfigFlagsCurrFrame & ImGuiConfigFlags.ViewportsEnable) != 0,
     };
 
-    private static unsafe object ReadMetrics(ImGuiContextPtr context)
+    internal static unsafe object ReadMetrics(ImGuiContextPtr context)
     {
         var result = Frame(context);
         ref var io = ref context.IO;

@@ -279,13 +279,13 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
                 var isMain = Schema.HasMainRepo && Get(Manager, "MainRepo") is { } main &&
                     PluginInstallerTools.SameUrl(String(main, "PluginMasterUrl"), url);
                 if (isMain || IsProtectedPreset(url))
-                    throw new ToolException("main/automatically enabled preset repository is protected; see list_plugin_repositories");
+                    throw new ToolException("main/automatically enabled preset repository is protected; see plugin_installer_query(action=repositories)");
                 if (Get(Configuration, Schema.ConfigListProperty) is not IList list) throw new ToolException("unsupported third-party repository collection");
                 var matches = Items(Configuration, Schema.ConfigListProperty, 512).Where(p => PluginInstallerTools.SameUrl(String(p, "Url"), url)).ToArray();
                 if (matches.Length > 1) throw new ToolException("duplicate repository entries; resolve in Dalamud settings first");
                 if (kind == "add_repository")
                 {
-                    if (matches.Length != 0) throw new ToolException("repository is already configured; use set_plugin_repository_enabled");
+                    if (matches.Length != 0) throw new ToolException("repository is already configured; use plugin_installer_manage(action=set_repository_enabled)");
                     if (list.Count >= 512) throw new ToolException("third-party repository limit reached");
                     var setting = Activator.CreateInstance(Schema.SettingsType)!;
                     RequireProperty(setting.GetType(), "Url").SetValue(setting, url);
@@ -294,7 +294,7 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
                 }
                 else
                 {
-                    if (matches.Length != 1) throw new ToolException("exact configured repository not found; use list_plugin_repositories");
+                    if (matches.Length != 1) throw new ToolException("exact configured repository not found; use plugin_installer_query(action=repositories)");
                     if (kind == "remove_repository") { list.Remove(matches[0]); changed = true; }
                     else if (kind == "set_repository_enabled")
                     {
@@ -316,7 +316,7 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
             var target = rows.Where(r => targetUrl is null || PluginInstallerTools.SameUrl(r.Value<string>("url"), targetUrl)).ToArray();
             var expected = kind == "remove_repository" ? target.Length == 0 : kind == "refresh_repositories" ||
                 (target.Length == 1 && target[0].Value<bool?>("enabled") == args.Value<bool>("enabled") && target[0].Value<bool>("configurationMatchesRuntime"));
-            if (!expected) throw new ToolException("repository configuration/runtime changed during operation; inspect list_plugin_repositories");
+            if (!expected) throw new ToolException("repository configuration/runtime changed during operation; inspect plugin_installer_query(action=repositories)");
             return new JObject { ["configurationChanged"] = changed, ["saveQueued"] = kind != "refresh_repositories",
                 ["stateVerified"] = true, ["refreshSucceeded"] = rows.Where(r => r.Value<bool>("effectiveEnabled")).All(r => r.Value<string>("state") == "Success"),
                 ["repositories"] = new JArray(target) };
@@ -341,7 +341,7 @@ internal sealed class DalamudInstallerBackend : IPluginInstallerBackend
                 throw new ToolException("plugin already installed; installation never replaces an existing plugin");
             var matches = Items(Manager, "AvailablePlugins", 10000).Where(p => String(p, "InternalName") == name &&
                 PluginInstallerTools.SameUrl(String(Get(p, "SourceRepo")!, "PluginMasterUrl"), url)).ToArray();
-            if (matches.Length != 1) throw new ToolException("expected one exact available plugin/source; rediscover with list_available_plugins");
+            if (matches.Length != 1) throw new ToolException("expected one exact available plugin/source; rediscover with plugin_installer_query(action=available)");
             var manifest = matches[0];
             var repo = Get(manifest, "SourceRepo")!;
             if (Get(repo, "IsEnabled") is not true || String(repo, "State") != "Success" ||

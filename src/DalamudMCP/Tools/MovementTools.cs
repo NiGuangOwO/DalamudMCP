@@ -21,36 +21,11 @@ internal static class MovementTools
 {
     private const double DefaultMaxDistance = 30.0;
 
-    public static void Register(ToolRegistry registry, GameServices svc)
-    {
-        registry.Add(
-            "move_to_entity",
-            "Move to entity",
-            "Start Navex (or vnavmesh) movement toward a game object by ID.",
-            Json.Schema(
-                ("gameObjectId", "string", "Game object id, decimal or 0x-prefixed hex", true),
-                ("allowFlight", "boolean", "Permit flying where the zone allows it (default: false)", false)),
-            args => MoveToEntity(svc, args),
-            mutating: true);
-
-        registry.Add(
-            "move_to_nearby_targetable_object",
-            "Move to nearby targetable object",
-            "Start Navex (or vnavmesh) movement toward the closest targetable object matching name.",
-            Json.Schema(
-                ("name", "string", "Substring of the object name to walk to", true),
-                ("maxDistance", "number", "Search radius in yalms (default: 30)", false),
-                ("includePlayers", "boolean", "Also consider player characters as destinations (default: false)", false),
-                ("allowFlight", "boolean", "Permit flying where the zone allows it (default: false)", false)),
-            args => MoveToNearby(svc, args),
-            mutating: true);
-    }
-
     // ------------------------------------------------------------------
     // Handlers
     // ------------------------------------------------------------------
 
-    private static JObject MoveToEntity(GameServices svc, JObject args)
+    internal static JObject MoveToEntity(GameServices svc, JObject args)
     {
         EnsureLoggedIn(svc);
 
@@ -66,7 +41,7 @@ internal static class MovementTools
         return StartMove(svc, target, args.Value<bool?>("allowFlight") ?? false);
     }
 
-    private static JObject MoveToNearby(GameServices svc, JObject args)
+    internal static JObject MoveToNearby(GameServices svc, JObject args)
     {
         EnsureLoggedIn(svc);
 

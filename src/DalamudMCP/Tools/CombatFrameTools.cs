@@ -21,26 +21,28 @@ internal sealed class CombatFrameTools : IDisposable
     public CombatFrameTools(ToolRegistry registry, GameServices svc)
     {
         this.svc = svc;
-        var schema = Json.Schema(
-            ("actionIds", "array of integer", "Up to 16 distinct positive player Action sheet row IDs. Omit to read only the common state.", false),
-            ("includeStatuses", "boolean", "Include up to 16 active statuses each on the player and current target; default false.", false),
-            ("includeGauge", "boolean", "Include the typed job gauge; default false.", false));
-        var actionIds = (JObject)schema["properties"]!["actionIds"]!;
+        var schema = Json.SchemaWithEnum("action", new[] { "snapshot", "sample" }, "Read one frame (snapshot) or sample across framework updates (sample).", true,
+            ("actionIds", "array of integer", "Up to 16 distinct positive player Action row IDs.", false),
+            ("includeStatuses", "boolean", "Include up to 16 active statuses each on player/target (default false).", false),
+            ("includeGauge", "boolean", "Include typed job gauge (default false).", false),
+            ("frames", "integer", "Updates to sample, 1-120 (default 30).", false),
+            ("intervalFrames", "integer", "Sample every N updates, 1-60 (default 1).", false));
+        var properties = (JObject)schema["properties"]!;
+        var actionIds = (JObject)properties["actionIds"]!;
         actionIds["maxItems"] = MaxActions;
         actionIds["uniqueItems"] = true;
         actionIds["items"]!["minimum"] = 1;
         actionIds["items"]!["maximum"] = uint.MaxValue;
-        registry.Add("get_combat_snapshot", "Read a same-frame combat snapshot",
-            "Read player/target, GCD, animation lock, cast, action queue, and optional recasts/statuses/gauge in one frame.",
-            schema, args => Read(Parse(args)));
-
-        var sampleSchema = (JObject)schema.DeepClone();
-        var properties = (JObject)sampleSchema["properties"]!;
         properties["frames"] = BoundedIntegerSchema(1, MaxFrames, 30, "Framework updates to observe, 1-120 (default 30).");
-        properties["intervalFrames"] = BoundedIntegerSchema(1, 60, 1, "Read on the first update and every N updates thereafter, 1-60 (default 1).");
-        registry.AddAsync("sample_combat_frames", "Sample combat state across framework frames",
-            "Sample get_combat_snapshot across framework updates (stops on zone/job/login/PvP change or timeout).",
-            sampleSchema, Sample);
+        properties["intervalFrames"] = BoundedIntegerSchema(1, 60, 1, "Sample every N updates, 1-60 (default 1).");
+        registry.AddAsync("combat_frames", "Snapshot or sample combat frame state",
+            "Read same-frame combat state (snapshot) or sample across framework updates (sample; stops on zone/job/login/PvP change or timeout).",
+            schema, async args => args.Value<string>("action") switch
+            {
+                "snapshot" => await svc.Framework.RunOnFrameworkThread<object?>(() => Read(Parse(args))).ConfigureAwait(false),
+                "sample" => await Sample(args).ConfigureAwait(false),
+                _ => throw new ToolException("action must be one of: snapshot, sample"),
+            });
         svc.Framework.Update += OnUpdate;
     }
 

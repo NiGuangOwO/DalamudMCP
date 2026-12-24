@@ -46,23 +46,26 @@ internal static class NavTools
             args => GetPosition(svc, args));
 
         registry.Add(
-            "move_to_position",
-            "Move to position",
-            "Start Navex (or vnavmesh fallback) movement to world coordinates without waiting for arrival.",
-            Json.Schema(
-                ("x", "number", "World X in yalms (east is +X)", true),
-                ("y", "number", "World Y in yalms (height)", true),
-                ("z", "number", "World Z in yalms (south is +Z)", true),
-                ("allowFlight", "boolean", "Allow flying where the zone permits it (default false)", false)),
-            args => MoveToPosition(svc, args),
-            mutating: true);
-
-        registry.Add(
-            "stop_movement",
-            "Stop movement",
-            "Cancel active Navex or vnavmesh movement and report which stop entry point was invoked.",
-            Json.Schema(),
-            args => StopMovement(svc, args),
+            "nav_move",
+            "Start or stop Navex/vnavmesh movement",
+            "Start movement to world coordinates (position), an object id (entity), closest named object (nearby), or cancel movement (stop).",
+            Json.SchemaWithEnum("action", new[] { "position", "entity", "nearby", "stop" }, "Navigation operation.", true,
+                ("x", "number", "World X in yalms (position).", false),
+                ("y", "number", "World Y in yalms (position).", false),
+                ("z", "number", "World Z in yalms (position).", false),
+                ("gameObjectId", "string", "Game object id, decimal or 0x hex (entity).", false),
+                ("name", "string", "Targetable object name substring (nearby).", false),
+                ("maxDistance", "number", "Search radius in yalms (nearby, default 30).", false),
+                ("includePlayers", "boolean", "Include player characters (nearby, default false).", false),
+                ("allowFlight", "boolean", "Permit flying where allowed (default false).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "position" => MoveToPosition(svc, args),
+                "entity" => MovementTools.MoveToEntity(svc, args),
+                "nearby" => MovementTools.MoveToNearby(svc, args),
+                "stop" => StopMovement(svc, args),
+                _ => throw new ToolException("action must be one of: position, entity, nearby, stop"),
+            },
             mutating: true);
     }
 

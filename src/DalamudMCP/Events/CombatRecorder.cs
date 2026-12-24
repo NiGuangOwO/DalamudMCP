@@ -68,36 +68,54 @@ internal sealed class CombatRecorder : IDisposable
                 ("maxEvents", "integer", "Events per encounter, 100-50000 (default 20000)", false),
                 ("maxEncounters", "integer", "Retained encounters, 1-10 (default 5)", false),
                 ("durationSeconds", "integer", "0=continuous (default), or 10-1800 seconds then persistently disable", false)), Configure, mutating: true);
-        registry.Add("combat_recording_status", "Combat recording status", Coverage, Json.Schema(), _ => Status());
-        registry.Add("combat_recording_list", "List combat encounters", "List in-memory encounters (oldest first) and gzip archives (newest first) with truncation/partial-start metadata.",
-            Json.Schema(), _ => new { encounters = recording.Encounters.Select(e => e.Summary()).ToArray(), recording.EvictedEncounters, archives = archive?.List() });
-        registry.AddAsync("combat_recording_wait", "Wait for one combat recording",
-            "Wait for a specific encounter ID to end or archive; optional outcome guard checks fresh local system chat messages.",
-            WaitSchema(), args => WaitForEncounter(args, chat, lifetime));
-        registry.AddAsync("combat_recording_read", "Read combat timeline", "Page a combat encounter timeline (memory or gzip archive) by event id cursor without draining.",
-            Json.Schema(("encounterId", "string", "Encounter id; latest if omitted", false),
-                ("afterId", "integer", "Exclusive event cursor, default 0", false),
-                ("count", "integer", "Page size, 1-500, default 100", false)),
-            Read);
-        registry.AddAsync("analyze_combat_recording", "Analyze a retained combat encounter",
-            "Summarize observed effect counts/gaps by actor and action and return a compact timeline (memory or archive). " + Coverage,
-            AnalysisSchema(), Analyze);
-        registry.AddAsync("combat_recording_export", "Export combat encounter", "Export one encounter as JSON under the plugin config combat-recordings folder (keeps latest 10).",
-            Json.Schema(("encounterId", "string", "Encounter id; latest if omitted", false)), ExportAsync);
+        registry.AddAsync("combat_recording_query", "Query, wait, analyze, or export combat recordings",
+            "Inspect recorder status (status), list memory/archive encounters (list), wait for ended/archived (wait), page timeline (read), analyze (analyze), or export JSON (export). " + Coverage,
+            QuerySchema(), async args =>
+            {
+                var action = args.Value<string>("action");
+                return action switch
+                {
+                    "status" => await svc.Framework.RunOnFrameworkThread<object?>(Status).ConfigureAwait(false),
+                    "list" => await svc.Framework.RunOnFrameworkThread<object?>(() => new
+                    {
+                        encounters = recording.Encounters.Select(e => e.Summary()).ToArray(),
+                        recording.EvictedEncounters,
+                        archives = archive?.List(),
+                    }).ConfigureAwait(false),
+                    "wait" => await WaitForEncounter(args, chat, lifetime).ConfigureAwait(false),
+                    "read" => await Read(args).ConfigureAwait(false),
+                    "analyze" => await Analyze(args).ConfigureAwait(false),
+                    "export" => await ExportAsync(args).ConfigureAwait(false),
+                    _ => throw new ToolException("action must be one of: status, list, wait, read, analyze, export"),
+                };
+            });
         svc.Framework.Update += Watch;
     }
 
-    private static JObject AnalysisSchema()
+    private static JObject QuerySchema()
     {
-        var schema = Json.Schema(("encounterId", "string", "Exact 32-character id from combat_recording_list; latest memory encounter or archive if omitted.", false),
-                ("fromMs", "integer", "Inclusive elapsed milliseconds relative to combat start; negative includes pre-pull.", false),
-                ("toMs", "integer", "Inclusive upper elapsed milliseconds.", false),
-                ("sourceId", "integer", "Only rows with this source entity ID; rows without a source are excluded.", false),
-                ("actionId", "integer", "Only rows with this action ID; rows without an action are excluded.", false),
-                ("maxTimelineEvents", "integer", "Maximum returned rows, 0-300 (default 80). The summary still covers all matched rows.", false),
-                ("maxActions", "integer", "Maximum returned actor/action groups, 1-100 (default 32).", false));
-        var properties = schema["properties"]!;
+        var schema = Json.SchemaWithEnum("action", new[] { "status", "list", "wait", "read", "analyze", "export" }, "Query operation.", true,
+            ("encounterId", "string", "Exact 32-char id (latest if omitted for read/analyze/export; required for wait).", false),
+            ("phase", "string", "ended or archived (wait).", false),
+            ("timeoutMs", "integer", "0..20000ms (wait, default 10000).", false),
+            ("outcome", "object", "Optional local system message guard (wait).", false),
+            ("afterId", "integer", "Exclusive event cursor (read, default 0).", false),
+            ("count", "integer", "Page size 1-500 (read, default 100).", false),
+            ("fromMs", "integer", "Inclusive start ms relative to combat start (analyze).", false),
+            ("toMs", "integer", "Inclusive end ms (analyze).", false),
+            ("sourceId", "integer", "Source entity filter (analyze).", false),
+            ("actionId", "integer", "Action ID filter (analyze).", false),
+            ("maxTimelineEvents", "integer", "Max rows 0-300 (analyze, default 80).", false),
+            ("maxActions", "integer", "Max action groups 1-100 (analyze, default 32).", false));
+        var properties = (JObject)schema["properties"]!;
         properties["encounterId"]!["pattern"] = "^[a-fA-F0-9]{32}$";
+        properties["phase"]!["enum"] = new JArray("ended", "archived");
+        properties["outcome"] = Json.Schema(
+            ("chatStreamId", "string", "streamId from get_chat_log before the run", true),
+            ("afterChatId", "integer", "lastId from that pre-run chat snapshot", true),
+            ("expectedTerritoryId", "integer", "Exact encounter territory ID", true),
+            ("clearText", "string", "Observed exact localized success system message", true),
+            ("failureText", "string", "Observed exact localized failure system message", true));
         foreach (var key in new[] { "sourceId", "actionId" })
         {
             properties[key]!["minimum"] = 1;
@@ -133,21 +151,6 @@ internal sealed class CombatRecorder : IDisposable
             recording.Encounters.Any(e => id == null || e.Id == id) ? recording.Read(id, after, count) : null).ConfigureAwait(false);
         return memory ?? (archive != null ? await archive.ReadPage(id, after, count).ConfigureAwait(false)
             : throw new ToolException("Combat archive directory is unavailable"));
-    }
-
-    private static JObject WaitSchema()
-    {
-        var schema = Json.SchemaWithEnum("phase", ["ended", "archived"], "Required recorder phase", true,
-            ("encounterId", "string", "Exact 32-character ID from combat_recording_status/list", true),
-            ("timeoutMs", "integer", "0 for one snapshot, otherwise up to 20000 ms (default 10000)", false),
-            ("outcome", "object", "Optional local system message guard for an ended encounter", false));
-        schema["properties"]!["outcome"] = Json.Schema(
-            ("chatStreamId", "string", "streamId from get_chat_log before the run", true),
-            ("afterChatId", "integer", "lastId from that pre-run chat snapshot", true),
-            ("expectedTerritoryId", "integer", "Exact encounter territory ID", true),
-            ("clearText", "string", "Observed exact localized success system message", true),
-            ("failureText", "string", "Observed exact localized failure system message", true));
-        return schema;
     }
 
     private sealed record EncounterProgress(string State, object? Encounter, CombatArchive.ArchiveFile? Archive,

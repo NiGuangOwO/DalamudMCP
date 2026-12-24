@@ -17,12 +17,7 @@ internal static unsafe class TribalQuestTools
         catch (InvalidOperationException ex) { error = ex.Message; return null; }
     }
 
-    public static void Register(ToolRegistry registry, GameServices svc) => registry.Add(
-        "get_tribal_quest_state", "Read tribal reputation and daily allowance",
-        "Read remaining tribal quest allowance, BeastTribe reputation ranks/values, and daily quest slots.",
-        Json.Schema(), _ => Read(svc));
-
-    private static object Read(GameServices svc)
+    internal static object Read(GameServices svc)
     {
         if (!svc.ClientState.IsLoggedIn) throw new ToolException("not logged in");
         var manager = QuestManager.Instance();

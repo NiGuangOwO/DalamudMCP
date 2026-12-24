@@ -24,53 +24,44 @@ internal sealed class PluginInstallerTools : IDisposable
     {
         this.backend = backend;
         this.allowed = allowed;
-        registry.Add("list_plugin_repositories", "List plugin repositories",
-            "List configured third-party and effective runtime plugin repositories with refresh and protection status.",
-            Json.Schema(("cursor", "integer", "Offset, default 0.", false), ("limit", "integer", "Page size 1-100, default 50.", false)),
-            args => Page(backend.Repositories(), args, "repositories"));
-        registry.Add("list_available_plugins", "Search installable plugins",
-            "Search Dalamud's cached available plugin catalog for exact internalName, repositoryUrl, and version.",
-            Json.Schema(("query", "string", "Name/internal name substring, max 128 characters.", false),
+        registry.Add("plugin_installer_query", "Query plugin repositories, catalog, or operation",
+            "List configured repositories (repositories), search cached installable plugins (available), or read an installer operation (operation).",
+            Json.SchemaWithEnum("action", new[] { "repositories", "available", "operation" }, "Query operation.", true,
+                ("query", "string", "Name/internal name substring (max 128).", false),
                 ("repositoryUrl", "string", "Optional exact repository URL.", false),
-                ("cursor", "integer", "Offset, default 0.", false), ("limit", "integer", "Page size 1-100, default 50.", false)),
-            args => Available(args));
-        registry.AddAsync("add_plugin_repository", "Add a third-party plugin repository",
-            "Add a third-party plugin repository URL, save config, and refresh. Poll operationId via get_plugin_operation.",
-            Json.Schema(("url", "string", "Exact HTTP(S) plugin index URL, max 2048 characters; no credentials or fragment.", true),
-                ("enabled", "boolean", "Enable this repository, default true.", false)),
-            args => Start("add_repository", new JObject { ["url"] = Url(args, "url"), ["enabled"] = Boolean(args, "enabled", true) }), mutating: true);
-        registry.AddAsync("remove_plugin_repository", "Remove a third-party plugin repository",
-            "Remove a configured third-party repository URL (preserves installed plugins/config; protects main/preset repos). Poll get_plugin_operation.",
-            Json.Schema(("url", "string", "Exact configured repository URL.", true)),
-            args => Start("remove_repository", new JObject { ["url"] = Url(args, "url") }), mutating: true);
-        registry.AddAsync("set_plugin_repository_enabled", "Enable or disable a third-party repository",
-            "Enable or disable a configured third-party repository (protects main/preset repos). Poll get_plugin_operation.",
-            Json.Schema(("url", "string", "Exact configured repository URL.", true), ("enabled", "boolean", "Desired enabled state.", true)),
-            args => Start("set_repository_enabled", new JObject { ["url"] = Url(args, "url"), ["enabled"] = Boolean(args, "enabled") }), mutating: true);
-        registry.AddAsync("refresh_plugin_repositories", "Refresh plugin repositories",
-            "Refresh Dalamud's plugin repositories without installing/updating plugins. Poll get_plugin_operation and check per-repo status.",
-            Json.Schema(), _ => Start("refresh_repositories", new JObject()), mutating: true);
-        registry.AddAsync("install_plugin", "Install one repository plugin",
-            "Install and load a plugin by exact internalName, repositoryUrl, and expectedVersion. Poll get_plugin_operation; check installed and loaded separately.",
-            Json.Schema(("internalName", "string", "Exact internal name from list_available_plugins, max 128 characters.", true),
-                ("repositoryUrl", "string", "Exact source index URL from list_available_plugins.", true),
-                ("expectedVersion", "string", "Exact selected stable/testing version from list_available_plugins.", true),
-                ("testing", "boolean", "Use the testing version, default false.", false)),
-            args => Start("install", PluginArguments(args, true)), mutating: true);
-        registry.AddAsync("uninstall_plugin", "Uninstall one installed plugin",
-            "Unload and uninstall a plugin by exact internalName and expectedVersion (preserves config; refuses MCP host/dev plugins). deletionScheduled != filesDeleted.",
-            Json.Schema(("internalName", "string", "Exact installed internal name from plugin_list.", true),
-                ("expectedVersion", "string", "Exact installed version from plugin_list/plugin_describe.", true)),
-            args => Start("uninstall", PluginArguments(args, false)), mutating: true);
-        registry.AddAsync("disable_repository_plugin", "Disable one repository-installed plugin",
-            "Disable and unload a repository plugin while keeping its files/config (use before loading a same-name local DLL). Poll get_plugin_operation and require stateVerified=true.",
-            Json.Schema(("internalName", "string", "Exact repository-installed internal name from plugin_list, with isDev=false.", true),
-                ("expectedVersion", "string", "Exact installed online version from runtime discovery.", true)),
-            args => Start("disable", PluginArguments(args, false)), mutating: true);
-        registry.Add("get_plugin_operation", "Read a plugin installer operation",
-            "Read status of an installer operation (or newest if omitted). History keeps 20 entries in memory; running tasks cannot be cancelled.",
-            Json.Schema(("operationId", "string", "Returned operation ID; omitted selects newest.", false)),
-            args => Operation(args.Value<string>("operationId")));
+                ("cursor", "integer", "Offset (default 0).", false),
+                ("limit", "integer", "Page size 1-100 (default 50).", false),
+                ("operationId", "string", "Operation ID (omit for newest).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "repositories" => Page(backend.Repositories(), args, "repositories"),
+                "available" => Available(args),
+                "operation" => Operation(args.Value<string>("operationId")),
+                _ => throw new ToolException("action must be one of: repositories, available, operation"),
+            });
+
+        registry.AddAsync("plugin_installer_manage", "Manage plugin repositories or repository plugins",
+            "Add/remove/enable/refresh third-party repositories or install/uninstall/disable repository plugins (refuses MCP host). Poll operationId via plugin_installer_query(action=operation).",
+            Json.SchemaWithEnum("action",
+                new[] { "add_repository", "remove_repository", "set_repository_enabled", "refresh_repositories", "install", "uninstall", "disable" },
+                "Installer mutation.", true,
+                ("url", "string", "Exact HTTP(S) repository URL.", false),
+                ("enabled", "boolean", "Desired enabled state (add default true).", false),
+                ("internalName", "string", "Exact plugin internal name.", false),
+                ("repositoryUrl", "string", "Exact source index URL (for install).", false),
+                ("expectedVersion", "string", "Exact discovered version.", false),
+                ("testing", "boolean", "Use testing version on install (default false).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "add_repository" => Start("add_repository", new JObject { ["url"] = Url(args, "url"), ["enabled"] = Boolean(args, "enabled", true) }),
+                "remove_repository" => Start("remove_repository", new JObject { ["url"] = Url(args, "url") }),
+                "set_repository_enabled" => Start("set_repository_enabled", new JObject { ["url"] = Url(args, "url"), ["enabled"] = Boolean(args, "enabled") }),
+                "refresh_repositories" => Start("refresh_repositories", new JObject()),
+                "install" => Start("install", PluginArguments(args, true)),
+                "uninstall" => Start("uninstall", PluginArguments(args, false)),
+                "disable" => Start("disable", PluginArguments(args, false)),
+                _ => throw new ToolException("action must be one of: add_repository, remove_repository, set_repository_enabled, refresh_repositories, install, uninstall, disable"),
+            }, mutating: true);
     }
 
     private object Available(JObject args)
@@ -115,7 +106,7 @@ internal sealed class PluginInstallerTools : IDisposable
         lock (sync)
         {
             CheckMutation();
-            if (running) throw new ToolException("a plugin installer operation is already running; use get_plugin_operation before retrying");
+            if (running) throw new ToolException("a plugin installer operation is already running; use plugin_installer_query(action=operation) before retrying");
             running = true;
             operation = new JObject { ["operationId"] = Guid.NewGuid().ToString("N"), ["kind"] = kind,
                 ["target"] = args.DeepClone(), ["status"] = "running", ["terminal"] = false, ["startedAt"] = DateTimeOffset.UtcNow.ToString("O") };

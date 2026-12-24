@@ -29,24 +29,24 @@ internal static partial class Program
     private static void CheckMetrics()
     {
         Services.Config.AllowMutatingTools = false;
-        Check("both metrics tools are visible with input disabled", Registry.Visible().Count(tool =>
-            tool.Name is "imgui_metrics" or "imgui_window_layout") == 2);
+        Check("both read-only ImGui query/frame tools are visible with input disabled", Registry.Visible().Count(tool =>
+            tool.Name is "imgui_query" or "imgui_frame") == 2);
         showLayoutFixture = true;
         Frame(); Frame(); Frame();
-        var windows = (JObject)Registry.Find("imgui_windows")!.Handler!(new JObject())!;
+        var windows = (JObject)Registry.Find("imgui_query")!.Handler!(new JObject { ["action"] = "windows" })!;
         var id = windows["windows"]!.Single(window => window.Value<string>("name") == LayoutFixture).Value<uint>("id");
         JObject Args(int commands = 0) => new() { ["windowId"] = id, ["drawCommandLimit"] = commands };
 
         var rendered = ImGui.GetFrameCount();
         var native = ImGui.GetDrawData();
-        var metrics = Start("imgui_metrics", new JObject());
+        var metrics = StartFrame("metrics", new JObject());
         var nativeVertices = native.TotalVtxCount;
         var nativeIndices = native.TotalIdxCount;
         var nativeLists = native.CmdListsCount;
         var args = Args(8);
         args["includeMeshBounds"] = true;
         args["childLimit"] = 1;
-        var layout = Start("imgui_window_layout", args);
+        var layout = StartFrame("layout", args);
         Frame();
         Check("at most one metrics snapshot is taken per frame", metrics.Wait(500) && !layout.IsCompleted);
         var frame = (JObject)metrics.Result!;
@@ -73,11 +73,11 @@ internal static partial class Program
             clipped.Value<int>("elementCount") == 6 && clipped["mesh"]!.Value<bool>("extendsOutsideClip") &&
             JToken.DeepEquals(clipped["mesh"]!["bounds"], new JArray(730f, 210f, 860f, 260f)));
 
-        var inactive = (JObject)Run("imgui_window_layout", Args())!;
+        var inactive = (JObject)RunFrame("layout", Args())!;
         Check("inactive window returns identity without stale layout or draw data", inactive.Value<string>("status") == "inactive" &&
             inactive["layout"] is null && inactive["drawList"] is null);
         Check("unknown window ID does not fall back to a different window",
-            ((JObject)Run("imgui_window_layout", new JObject { ["windowId"] = 0 })!).Value<string>("status") == "notFound");
+            ((JObject)RunFrame("layout", new JObject { ["windowId"] = 0 })!).Value<string>("status") == "notFound");
 
         showLayoutFixture = true;
         Frame(); Frame();
@@ -85,30 +85,30 @@ internal static partial class Program
         args = Args(1);
         args["drawCommandOffset"] = offset;
         args["childOffset"] = 1;
-        var page = (JObject)Run("imgui_window_layout", args)!;
+        var page = (JObject)RunFrame("layout", args)!;
         var commandPage = page["drawList"]!["commands"]!;
         var secondChild = page["children"]!["items"]!.Single();
         Check("fresh pages use exact bounded child and command offsets", secondChild.Value<uint>("id") != child.Value<uint>("id") &&
             commandPage["items"]!.Single().Value<int>("commandIndex") == offset && commandPage["items"]!.Single()["mesh"] is null);
-        var childLayout = (JObject)Run("imgui_window_layout", new JObject { ["windowId"] = secondChild.Value<uint>("id") })!;
+        var childLayout = (JObject)RunFrame("layout", new JObject { ["windowId"] = secondChild.Value<uint>("id") })!;
         Check("child layout exposes scroll range and vertical scrollbar", childLayout["layout"]!["scrollMax"]![1]!.Value<float>() > 0 &&
             childLayout["layout"]!["scrollbars"]!.Value<bool>("vertical"));
         Check("invalid offsets and missing IDs are rejected before touching the frame queue",
-            Throws(() => Start("imgui_window_layout", new JObject())) &&
-            Throws(() => Start("imgui_window_layout", new JObject { ["windowId"] = id, ["drawCommandOffset"] = -1 })));
+            Throws(() => StartFrame("layout", new JObject())) &&
+            Throws(() => StartFrame("layout", new JObject { ["windowId"] = id, ["drawCommandOffset"] = -1 })));
 
         Frame(render: false);
-        var pending = Start("imgui_metrics", new JObject());
+        var pending = StartFrame("metrics", new JObject());
         Frame();
         Check("EndFrame without Render does not satisfy a read", !pending.IsCompleted);
         Frame();
         Check("next completed frame satisfies the deferred read", pending.Wait(500) && !Error(pending.Result));
 
-        var queued = Enumerable.Range(0, 4).Select(_ => Start("imgui_metrics", new JObject())).ToArray();
-        var rejected = Start("imgui_metrics", new JObject());
+        var queued = Enumerable.Range(0, 4).Select(_ => StartFrame("metrics", new JObject())).ToArray();
+        var rejected = StartFrame("metrics", new JObject());
         Check("concurrent frame reads have a fixed queue bound", rejected.IsCompleted && Error(rejected.Result));
         Check("stopped frames time out and release the read queue", Task.WaitAll(queued, 3500) && queued.All(task => Error(task.Result)));
-        var unloaded = Start("imgui_metrics", new JObject());
+        var unloaded = StartFrame("metrics", new JObject());
         ImGuiInputTools.Unregister();
         Check("unload completes a pending metrics read without another frame", unloaded.Wait(500) && Error(unloaded.Result));
         showLayoutFixture = false;

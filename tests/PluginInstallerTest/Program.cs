@@ -87,26 +87,26 @@ internal static class Tests
         var fake = new BlockingBackend();
         var registry = new ToolRegistry { AllowMutating = () => gate };
         using var tools = new PluginInstallerTools(registry, fake, () => gate);
-        Check(registry.Tools.Count == 10 && registry.Visible().Count() == 3, "seven mutations hidden with gate disabled; three read tools available");
-        await Reject(() => Call(registry, "refresh_plugin_repositories"), "direct handler also checks mutation gate");
-        await Reject(() => Call(registry, "disable_repository_plugin", new JObject { ["internalName"] = "Probe", ["expectedVersion"] = "1.2.3.4" }),
+        Check(registry.Tools.Count == 2 && registry.Visible().Count() == 1, "mutation tool hidden with gate disabled; read tool available");
+        await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "refresh_repositories" }), "direct handler also checks mutation gate");
+        await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "disable", ["internalName"] = "Probe", ["expectedVersion"] = "1.2.3.4" }),
             "repository disable also checks the mutation gate");
         gate = true;
         foreach (var url in new[] { "file:///tmp/index", "https://user:pass@example.test/x", "https://example.test/x#fragment", " https://example.test/x", "relative", "ftp://example.test/x" })
-            await Reject(() => Call(registry, "add_plugin_repository", new JObject { ["url"] = url }), "invalid URL rejected: " + url);
+            await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "add_repository", ["url"] = url }), "invalid URL rejected: " + url);
         foreach (var value in new JToken[] { "true", 1, JValue.CreateNull() })
-            await Reject(() => Call(registry, "set_plugin_repository_enabled", new JObject { ["url"] = Url, ["enabled"] = value }), "enabled requires a JSON boolean");
-        await Reject(() => Call(registry, "uninstall_plugin", new JObject { ["internalName"] = "DalamudMCP", ["expectedVersion"] = "1.0.0.33" }), "MCP self uninstall refused before execution");
-        await Reject(() => Call(registry, "install_plugin", new JObject { ["internalName"] = "Probe", ["repositoryUrl"] = Url }), "install requires observed version");
-        await Reject(() => Call(registry, "list_plugin_repositories", JObject.Parse("{\"cursor\":99999999999999999999999999999}")), "oversized integer rejected safely");
+            await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "set_repository_enabled", ["url"] = Url, ["enabled"] = value }), "enabled requires a JSON boolean");
+        await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "uninstall", ["internalName"] = "DalamudMCP", ["expectedVersion"] = "1.0.0.33" }), "MCP self uninstall refused before execution");
+        await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "install", ["internalName"] = "Probe", ["repositoryUrl"] = Url }), "install requires observed version");
+        await Reject(() => Call(registry, "plugin_installer_query", JObject.Parse("{\"action\":\"repositories\",\"cursor\":99999999999999999999999999999}")), "oversized integer rejected safely");
         Check(PluginInstallerTools.SameUrl("HTTPS://EXAMPLE.TEST:443/index.json", Url), "host and default port normalized");
         Check(!PluginInstallerTools.SameUrl("https://example.test/Index.json", Url), "URL path case preserved");
-        var first = (JObject)(await Call(registry, "refresh_plugin_repositories"))!;
+        var first = (JObject)(await Call(registry, "plugin_installer_manage", new JObject { ["action"] = "refresh_repositories" }))!;
         Check(first.Value<string>("status") == "running", "operation returns before underlying task completes");
         await fake.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        await Reject(() => Call(registry, "refresh_plugin_repositories"), "second operation rejected while first task still runs");
+        await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "refresh_repositories" }), "second operation rejected while first task still runs");
         gate = false;
-        Check(((JObject)(await Call(registry, "get_plugin_operation"))!).Value<string>("status") == "running", "polling still available when mutation gate closes");
+        Check(((JObject)(await Call(registry, "plugin_installer_query", new JObject { ["action"] = "operation" }))!).Value<string>("status") == "running", "polling still available when mutation gate closes");
         fake.Release.SetResult();
         Check((await Finish(tools)).Value<string>("status") == "failed", "gate closure prevents subsequent backend mutation");
         gate = true;
@@ -265,7 +265,7 @@ internal static class Tests
         Check(cnConfig.RepoList.Count == 1, "CN unified model removes repository from RepoList");
 
         tools.Dispose();
-        await Reject(() => Call(registry, "refresh_plugin_repositories"), "disposed host refuses new installer operations");
+        await Reject(() => Call(registry, "plugin_installer_manage", new JObject { ["action"] = "refresh_repositories" }), "disposed host refuses new installer operations");
         Console.WriteLine($"{checks} installer checks passed (offline fixtures and installed SDK shapes; no game installation).");
     }
 }

@@ -153,13 +153,13 @@ public static class Program
             instructions.Contains("Windows Graphics Capture in a separate process", StringComparison.Ordinal) &&
             instructions.Contains("do not use the DalamudCN MCP endpoint", StringComparison.Ordinal));
         Check("initialize instructions prefer read-only auto-reload readiness and preserve watcher settings",
-            instructions.Contains("get_dev_plugin_state", StringComparison.Ordinal) &&
-            instructions.Contains("When autoReload=true, use read-only wait_for_dev_plugin", StringComparison.Ordinal) &&
+            instructions.Contains("dev_plugin_query(action=state)", StringComparison.Ordinal) &&
+            instructions.Contains("When autoReload=true, use read-only dev_plugin_query(action=wait)", StringComparison.Ordinal) &&
             instructions.Contains("omitted autoReload preserves existing settings", StringComparison.Ordinal));
         Check("initialize instructions require verified online disable before local loading",
-            instructions.Contains("disable_repository_plugin with exact internalName/expectedVersion", StringComparison.Ordinal) &&
+            instructions.Contains("plugin_installer_manage(action=disable) with exact internalName/expectedVersion", StringComparison.Ordinal) &&
             instructions.Contains("terminal success with stateVerified=true", StringComparison.Ordinal) &&
-            instructions.Contains("list_dev_plugins", StringComparison.Ordinal));
+            instructions.Contains("dev_plugin_query(action=list)", StringComparison.Ordinal));
 
         var sid = sessionId!;
 

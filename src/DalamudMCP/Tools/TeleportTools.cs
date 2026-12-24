@@ -23,7 +23,7 @@ internal static unsafe class TeleportTools
             "Teleport to aetheryte",
             "Teleport to an unlocked aetheryte by ID or loose name match (costs normal gil).",
             Json.Schema(
-                ("aetheryteId", "integer", "Aetheryte row id from get_aetherytes (alternative to name)", false),
+                ("aetheryteId", "integer", "Aetheryte row id from get_player_info(section=aetherytes) (alternative to name)", false),
                 ("name", "string", "Aetheryte or territory name, e.g. 'Limsa Lominsa' or 'Gridania'", false),
                 ("territoryId", "integer", "Restrict the name match to one territory", false),
                 ("subIndex", "integer", "Estate/apartment sub-index when the destination has several", false)),
@@ -96,7 +96,7 @@ internal static unsafe class TeleportTools
 
             if (ranked.Count == 0)
                 throw new ToolException(
-                    $"no unlocked aetheryte matches '{requestedName}'. Call get_aetherytes to list the destinations available to this character.");
+                    $"no unlocked aetheryte matches '{requestedName}'. Call get_player_info(section=aetherytes) to list the destinations available to this character.");
 
             var best = ranked[0].Score;
             var top = ranked.Where(x => x.Score == best).ToList();

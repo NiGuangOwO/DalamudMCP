@@ -73,7 +73,7 @@ internal sealed class OpcodeCatalog : IDisposable
     {
         if (!startupCheck && !allowed()) throw new ToolException("Opcode refresh requires mutation access");
         var applyAllowedAtStart = allowed();
-        if (!await refreshGate.WaitAsync(0).ConfigureAwait(false)) throw new ToolException("Opcode refresh is already running; query network_capture_status");
+        if (!await refreshGate.WaitAsync(0).ConfigureAwait(false)) throw new ToolException("Opcode refresh is already running; query network_capture_inspect(action=status)");
         try
         {
             lock (sync) { if (disposed) throw new ToolException("Opcode catalog is disposed"); refreshing = true; }

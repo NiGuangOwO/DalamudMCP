@@ -148,11 +148,8 @@ public sealed class Plugin : IDalamudPlugin
         {
             ClientTools.Register(registry, services);
             StructTools.Register(registry, services);
-            CooldownTools.Register(registry, services);
-            BuddyTools.Register(registry, services);
             GearsetTools.Register(registry, services);
             QuestTools.Register(registry, services);
-            TribalQuestTools.Register(registry, services);
         }
         using (registry.Scope(Toolsets.World))
         {
@@ -173,7 +170,6 @@ public sealed class Plugin : IDalamudPlugin
         using (registry.Scope(Toolsets.Gameplay))
         {
             ControlTools.Register(registry, services, inputLifetime.Token);
-            MovementTools.Register(registry, services);
             NavTools.Register(registry, services);
             MoveWorkflow.Register(registry, services, inputLifetime.Token);
             TeleportTools.Register(registry, services);
@@ -194,7 +190,6 @@ public sealed class Plugin : IDalamudPlugin
         using (registry.Scope(Toolsets.ImGui))
         {
             ImGuiInputTools.Register(registry, services);
-            ImGuiMetricsTools.Register(registry);
             screenshots = new ScreenshotTools(registry, services);
             VisualInputTools.Register(registry, services, screenshots, inputLifetime.Token);
             GameWindowTools.Register(registry, services);

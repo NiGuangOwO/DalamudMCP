@@ -150,7 +150,7 @@ Invoke-RestMethod http://127.0.0.1:18777/health
 | 无法连接 | 确认游戏/插件已运行，检查 `/dalamudmcp status`，核对端口和令牌。 |
 | 缺少工具 | 检查 `AllowMutatingTools`，读取全部 `tools/list.nextCursor` 分页并刷新客户端目录。 |
 | 看不到更新 | GitHub 索引缓存可能滞后几分钟，稍后刷新插件安装器。 |
-| 仍是旧构建 | 用 `get_dev_plugin_state` 对比文件与运行 MVID；开启自动重载时使用 `wait_for_dev_plugin`。 |
+| 仍是旧构建 | 用 `dev_plugin_query(action=state)` 对比文件与运行 MVID；开启自动重载时使用 `dev_plugin_query(action=wait)`。 |
 
 ## 参与开发
 

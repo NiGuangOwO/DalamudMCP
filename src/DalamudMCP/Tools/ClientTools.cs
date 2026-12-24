@@ -33,41 +33,11 @@ internal static class ClientTools
             _ => LocalPlayer(svc));
 
         registry.Add(
-            "get_player_attributes",
-            "Get player attributes",
-            "Return character-sheet attributes (including gear) plus six base primary stats without gear.",
-            Json.Schema(),
-            _ => PlayerAttributes(svc));
-
-        registry.Add(
-            "get_job_levels",
-            "Get job levels",
-            "Return level, XP, and unlock status for each class and job.",
-            Json.Schema(),
-            _ => JobLevels(svc));
-
-        registry.Add(
             "get_conditions",
             "Get conditions",
             "List all currently active ConditionFlags (inCombat, mounted, crafting, duty, etc.).",
             Json.Schema(),
             _ => Conditions(svc));
-
-        registry.Add(
-            "get_currency",
-            "Get currency",
-            "Return gil, tomestones, seals, scrips, wolf marks, gold saucer coins, and other tracked currencies.",
-            Json.Schema(),
-            _ => Currency(svc));
-
-        registry.Add(
-            "get_titles_and_achievements",
-            "Get titles and achievements",
-            "Return unlocked titles/achievement progress summary, or inspect one titleId or achievementId.",
-            Json.Schema(
-                ("titleId", "integer", "Optional: inspect one title by id", false),
-                ("achievementId", "integer", "Optional: inspect one achievement by id", false)),
-            args => TitlesAndAchievements(svc, args));
 
         registry.Add(
             "get_unlock_state",
@@ -88,12 +58,28 @@ internal static class ClientTools
             args => UnlockState(svc, args));
 
         registry.Add(
-            "get_aetherytes",
-            "Get aetherytes",
-            "List unlocked teleport aetherytes with gil cost, territory, and favourite flag.",
-            Json.Schema(
-                ("max", "integer", "Maximum entries to return (default 200)", false)),
-            args => Aetherytes(svc, args));
+            "get_player_info",
+            "Read player attributes, jobs, currency, gauge, cooldowns, buddies, or duty state",
+            "Read one player section: attributes, job_levels, currency, titles_achievements, aetherytes, job_gauge, cooldowns, buddy_list, or duty_state.",
+            Json.SchemaWithEnum("section",
+                new[] { "attributes", "job_levels", "currency", "titles_achievements", "aetherytes", "job_gauge", "cooldowns", "buddy_list", "duty_state" },
+                "Player section to read.", true,
+                ("titleId", "integer", "Optional title id (titles_achievements).", false),
+                ("achievementId", "integer", "Optional achievement id (titles_achievements).", false),
+                ("max", "integer", "Max entries (aetherytes, default 200).", false)),
+            args => args.Value<string>("section") switch
+            {
+                "attributes" => PlayerAttributes(svc),
+                "job_levels" => JobLevels(svc),
+                "currency" => Currency(svc),
+                "titles_achievements" => TitlesAndAchievements(svc, args),
+                "aetherytes" => Aetherytes(svc, args),
+                "job_gauge" => StructTools.JobGauge(),
+                "cooldowns" => CooldownTools.GetCooldowns(svc),
+                "buddy_list" => BuddyTools.BuddyList(svc),
+                "duty_state" => BuddyTools.DutyState(svc),
+                _ => throw new ToolException("section must be one of: attributes, job_levels, currency, titles_achievements, aetherytes, job_gauge, cooldowns, buddy_list, duty_state"),
+            });
     }
 
     // ------------------------------------------------------------- handlers

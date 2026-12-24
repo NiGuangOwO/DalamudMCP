@@ -31,17 +31,7 @@ internal static unsafe class CooldownTools
 
     private static readonly ConcurrentDictionary<(uint JobId, bool InPvP), ActionMeta[]> JobActionCache = new();
 
-    public static void Register(ToolRegistry registry, GameServices svc)
-    {
-        registry.Add(
-            "get_cooldowns",
-            "Get cooldowns",
-            "List current job, inherited class, and role actions with active recharge (excludes GCD-only; distinguishes nextChargeInSeconds vs fullRechargeSeconds).",
-            Json.Schema(),
-            _ => GetCooldowns(svc));
-    }
-
-    private static JObject GetCooldowns(GameServices svc)
+    internal static JObject GetCooldowns(GameServices svc)
     {
         if (!svc.ClientState.IsLoggedIn)
             throw new ToolException("not logged in");

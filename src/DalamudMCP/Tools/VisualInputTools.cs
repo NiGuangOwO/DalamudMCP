@@ -27,9 +27,44 @@ internal static class VisualInputTools
         {
             lock(sync)return frames.TryGetValue(id,out var frame)&&DateTime.UtcNow-frame.Captured<TimeSpan.FromSeconds(60)?frame:throw new ToolException("Screenshot reference expired or belongs to a previous MCP instance");
         }
-        registry.AddAsync("capture","Capture and crop game pixels","Capture the restored game window client area (including plugin UI) via Windows Graphics Capture, or crop a cached screenshot reference (4 images, 64 MiB, 60s). Use read_addon_text for native UI text.",
-            Json.Schema(("screenshot","string","Optional cached screenshot reference",false),("region","object","Integer x,y,width,height in image pixels",false),("maxDimension","integer","256..3840, default 1600; never enlarges",false)),async args=>
+        registry.AddAsync("capture","Capture and crop game pixels","Capture the restored game window (including plugin UI) via Windows Graphics Capture, save/cache-fallback screenshots, or crop a cached screenshot reference (4 images, 64 MiB, 60s). Use read_addon_text for native UI text.",
+            Json.SchemaWithEnum("area",new[]{"client","window"},"client (default) or window.",false,
+                ("screenshot","string","Optional cached screenshot reference",false),
+                ("region","object","Integer x,y,width,height in image pixels",false),
+                ("maxDimension","integer","256..3840, default 1600 (1920 with save/window options)",false),
+                ("save","boolean","Save PNG to captures folder (default false)",false),
+                ("ttlSeconds","integer","Saved-file TTL, 60-86400s (default 600)",false),
+                ("includeDalamudUi","boolean","Must be true (already composed)",false),
+                ("timeoutMs","integer","Deadline, 100-10000ms (default 3000)",false),
+                ("allowCached","boolean","Fallback to cached image on failure (default false)",false),
+                ("maxCacheAgeMs","integer","Max cache age, 0-60000ms (default 15000)",false),
+                ("includeImage","boolean","Include PNG (default true; false needs save=true)",false),
+                ("imageContent","boolean","Native image content (default true)",false)),async args=>
             {
+                var hasMaxDim = args["maxDimension"] is not null;
+                if (hasMaxDim) _ = RuntimeCatalog.Int(args, "maxDimension", 256, 3840, 1600);
+                var area = args["area"] is null ? null
+                    : args["area"]!.Type == JTokenType.String ? args.Value<string>("area")!.Trim().ToLowerInvariant()
+                    : throw new ToolException("area must be a string");
+                if (area is not null && area.Length > 0 && area is not ("client" or "window"))
+                    throw new ToolException("area must be client or window");
+                var useScreenshotOptions =
+                    area == "window" ||
+                    args["save"]?.Type == JTokenType.Boolean && args.Value<bool>("save") ||
+                    args["includeImage"]?.Type == JTokenType.Boolean && !args.Value<bool>("includeImage") ||
+                    args["imageContent"]?.Type == JTokenType.Boolean && !args.Value<bool>("imageContent") ||
+                    args["allowCached"]?.Type == JTokenType.Boolean && args.Value<bool>("allowCached") ||
+                    args["timeoutMs"] is not null ||
+                    args["maxCacheAgeMs"] is not null ||
+                    args["includeDalamudUi"] is not null ||
+                    args["ttlSeconds"] is not null;
+                if (useScreenshotOptions)
+                {
+                    if (args["screenshot"] is not null || args["region"] is not null)
+                        throw new ToolException("screenshot/region cannot be combined with save/window/cache capture options");
+                    return await screenshots.CaptureAsync(args).ConfigureAwait(false);
+                }
+
                 Frame frame;
                 if(args.Value<string>("screenshot") is {} id)frame=Lookup(id);
                 else

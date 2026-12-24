@@ -56,56 +56,40 @@ internal static class CallbackTools
             mutating: true);
 
         registry.Add(
-            "get_contents_finder_state",
-            "Read duty finder state",
-            "Return highlighted duty, checked queue entries (checkedDuties), queue state, and current ContentFinderCondition ID.",
-            Json.Schema(),
-            _ => ContentsFinderState());
+            "duty_finder_query",
+            "Read Duty Finder state or duty list",
+            "Read highlighted/checked queue state (state) or list AddonContentsFinder.DutyList entries (list).",
+            Json.SchemaWithEnum("action", new[] { "state", "list" }, "Query operation.", true,
+                ("addon", "string", "Duty Finder addon name (default ContentsFinder).", false),
+                ("addonId", "integer", "Raw addon id.", false),
+                ("maxItems", "integer", "Max entries for list (default 200, max 2000).", false),
+                ("includeNames", "boolean", "Read entry labels (default true).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "state" => ContentsFinderState(),
+                "list" => DutyList(args),
+                _ => throw new ToolException("action must be one of: state, list"),
+            });
 
         registry.Add(
-            "open_duty_finder_duty",
-            "Open a duty in the duty finder",
-            "Open and highlight a duty via AgentContentsFinder.OpenRegularDuty (does not check it for queueing; use check_duty_finder_duty next).",
-            Json.Schema(
-                ("cfc", "integer", "ContentFinderCondition row id of the duty to select, for example 290.", true),
-                ("unrestricted", "boolean", "Set the unrestricted party (undersized) flag before selecting. Omit to leave it untouched.", false),
-                ("hideIfShown", "boolean", "Pass true to hide the duty finder window if it is already open. Defaults to false.", false)),
-            args => OpenDutyFinderDuty(args),
-            mutating: true);
-
-        registry.Add(
-            "check_duty_finder_duty",
-            "Check the highlighted Duty Finder duty",
-            "Check the highlighted regular duty matching cfc and expectedName (defaults dryRun=true; refuses to overwrite a different selection; does not queue).",
-            Json.Schema(
-                ("addonId", "integer", "Exact visible ContentsFinder addon id from get_contents_finder_state.", true),
-                ("cfc", "integer", "Exact highlighted regular ContentFinderCondition row id.", true),
-                ("expectedName", "string", "Exact localized highlighted row label from get_duty_list.", true),
-                ("dryRun", "boolean", "Report current and planned state without dispatch (default true).", false)),
-            args => CheckDutyFinderDuty(args),
-            mutating: true);
-
-        registry.Add(
-            "get_duty_list",
-            "Read the duty finder duty list",
-            "List entries in AddonContentsFinder.DutyList with category headers, nested duties, and selected row index.",
-            Json.Schema(
-                ("addon", "string", "Name of the loaded duty finder addon. Defaults to ContentsFinder.", false),
-                ("addonId", "integer", "Raw addon id of the duty finder window, used when the name is ambiguous.", false),
-                ("maxItems", "integer", "Maximum number of list entries to return. Defaults to 200, capped at 2000.", false),
-                ("includeNames", "boolean", "Read each entry's own row text. Defaults to true; set false for a cheap index and group overview.", false)),
-            args => DutyList(args));
-
-        registry.Add(
-            "select_duty_list_group",
-            "Toggle the selected duty list group",
-            "Dispatch legacy ContentsFinder callback 3 to toggle the selected duty group (use check_duty_finder_duty to check a duty).",
-            Json.Schema(
-                ("addon", "string", "Name of the loaded duty finder addon. Defaults to ContentsFinder.", false),
-                ("addonId", "integer", "Raw addon id of the duty finder window, used when the name is ambiguous.", false),
-                ("hideIfShown", "boolean", "Open the duty finder first with the given duty if the window is not loaded. Omit to require an already loaded window.", false),
-                ("cfc", "integer", "Duty to select through the agent before toggling a group, used together with hideIfShown.", false)),
-            args => SelectDutyListGroup(args),
+            "duty_finder_control",
+            "Open, check, or toggle group in Duty Finder",
+            "Open/highlight a duty (open), check highlighted duty matching cfc+expectedName (check, default dryRun=true), or toggle selected duty group (select_group).",
+            Json.SchemaWithEnum("action", new[] { "open", "check", "select_group" }, "Control operation.", true,
+                ("cfc", "integer", "ContentFinderCondition row id.", false),
+                ("unrestricted", "boolean", "Undersized/unrestricted flag (open).", false),
+                ("hideIfShown", "boolean", "Hide if shown (open) or open if missing (select_group).", false),
+                ("addon", "string", "Duty Finder addon name (default ContentsFinder).", false),
+                ("addonId", "integer", "Exact visible ContentsFinder addon id.", false),
+                ("expectedName", "string", "Exact highlighted row label (check).", false),
+                ("dryRun", "boolean", "Preview without dispatch (check default true).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "open" => OpenDutyFinderDuty(args),
+                "check" => CheckDutyFinderDuty(args),
+                "select_group" => SelectDutyListGroup(args),
+                _ => throw new ToolException("action must be one of: open, check, select_group"),
+            },
             mutating: true);
     }
 

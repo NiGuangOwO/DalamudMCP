@@ -22,20 +22,21 @@ internal sealed class AddonProbeTools : IDisposable
     {
         this.svc = svc;
         AddonDispatchTools.Register(registry);
-        var schema = Json.Schema(
+        var probeSchema = Json.SchemaWithEnum("action", new[] { "snapshot", "sample" }, "Probe operation.", true,
             ("addon", "string", "Loaded addon name.", true),
             ("componentId", "integer", "Optional top-level component id.", false),
             ("componentPath", "array of integer", "Exact component path (0-40 ids; omit with componentId).", false),
-            ("nodeIds", "array of integer", "Unique node ids (1-32).", true));
-        registry.Add("get_addon_node_snapshot", "Read addon node state",
-            "Snapshot node geometry, visibility, transforms, AtkValues, and image metadata.",
-            schema, Read);
-        var traceSchema = (JObject)schema.DeepClone();
-        ((JObject)traceSchema["properties"]!).Add("frames", new JObject { ["type"] = "integer", ["description"] = "Frames to sample, 1-600 (default 180)." });
-        ((JObject)traceSchema["properties"]!).Add("intervalFrames", new JObject { ["type"] = "integer", ["description"] = "Sample interval in frames, 1-60 (default 1)." });
-        registry.AddAsync("sample_addon_nodes", "Sample addon nodes",
-            "Sample addon node snapshots over consecutive frames.",
-            traceSchema, args => Sample(args));
+            ("nodeIds", "array of integer", "Unique node ids (1-32).", true),
+            ("frames", "integer", "Frames to sample, 1-600 (default 180).", false),
+            ("intervalFrames", "integer", "Sample interval in frames, 1-60 (default 1).", false));
+        registry.AddAsync("addon_node_probe", "Snapshot or sample addon node state",
+            "Read node geometry/visibility/transforms/AtkValues/image metadata once (snapshot) or across frames (sample).",
+            probeSchema, async args => args.Value<string>("action") switch
+            {
+                "snapshot" => await svc.Framework.RunOnFrameworkThread<object?>(() => Read(args)).ConfigureAwait(false),
+                "sample" => await Sample(args).ConfigureAwait(false),
+                _ => throw new ToolException("action must be one of: snapshot, sample"),
+            });
         registry.AddAsync("click_addon_when_node_matches", "Click when node matches condition",
             "Watch frames and dispatch one UI event when a node matches width, x/y alignment, or rotation.",
             Json.Schema(

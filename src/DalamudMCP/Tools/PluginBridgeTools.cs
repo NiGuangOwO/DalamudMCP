@@ -17,72 +17,44 @@ internal static class PluginBridgeTools
     public static void Register(ToolRegistry registry, GameServices svc, IpcHub hub)
     {
         registry.Add(
-            "query_push_data",
-            "Query pushed data",
-            "Read payloads pushed by other plugins over IPC (newest first).",
-            Json.Schema(
-                ("key", "string", "Optional: only entries with this tag", false),
-                ("count", "integer", "Max entries to return (default 50)", false)),
-            args => QueryPushData(hub, args));
+            "plugin_bridge_query",
+            "Query IPC endpoints or manage push subscriptions",
+            "List IPC endpoints (list_endpoints), read pushed IPC data (query_push), or subscribe/poll/unsubscribe a push-data buffer.",
+            Json.SchemaWithEnum("action", new[] { "list_endpoints", "query_push", "subscribe", "poll", "unsubscribe" }, "Bridge operation.", true,
+                ("pluginName", "string", "Optional plugin filter (list_endpoints).", false),
+                ("key", "string", "Push-channel key/tag.", false),
+                ("count", "integer", "Max entries for query_push (default 50).", false),
+                ("capacity", "integer", "Subscription capacity 16-10000 (default 1000).", false),
+                ("maxItems", "integer", "Max drained entries 1-10000 (default 200).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "list_endpoints" => ListEndpoints(hub, args),
+                "query_push" => QueryPushData(hub, args),
+                "subscribe" => SubscribeData(hub, args),
+                "poll" => PollData(hub, args),
+                "unsubscribe" => UnsubscribeData(hub, args),
+                _ => throw new ToolException("action must be one of: list_endpoints, query_push, subscribe, poll, unsubscribe"),
+            });
 
+        var ipcSchema = Json.SchemaWithEnum("action", new[] { "register", "call" }, "IPC operation.", true,
+            ("pluginName", "string", "InternalName of the target plugin.", true),
+            ("methodName", "string", "IPC method name.", true),
+            ("signature", "string", "Delegate shape for register.", false),
+            ("description", "string", "Optional summary for register.", false),
+            ("value", "integer or boolean or string", "Exact single argument for call.", false));
+        ((JObject)ipcSchema["properties"]!)["signature"]!["enum"] = new JArray(IpcSignatures.Supported);
         registry.Add(
-            "register_ipc_endpoint",
-            "Register IPC endpoint",
-            "Register a target plugin's IPC method signature for call_plugin_ipc.",
-            Json.SchemaWithEnum(
-                "signature",
-                IpcSignatures.Supported,
-                "The IPC delegate shape the method implements",
-                true,
-                ("pluginName", "string", "InternalName of the target plugin", true),
-                ("methodName", "string", "IPC name the target registered", true),
-                ("description", "string", "Optional human-readable summary", false)),
-            args => RegisterEndpoint(svc, hub, args),
+            "plugin_ipc",
+            "Register or invoke a plugin IPC endpoint",
+            "Register a target plugin IPC method signature (register) or invoke it with strict JSON argument types (call; string max 4096 chars).",
+            ipcSchema,
+            args => args.Value<string>("action") switch
+            {
+                "register" => RegisterEndpoint(svc, hub, args),
+                "call" => CallEndpoint(svc, hub, args),
+                _ => throw new ToolException("action must be one of: register, call"),
+            },
             mutating: true);
-
-        registry.Add(
-            "call_plugin_ipc",
-            "Call plugin IPC",
-            "Invoke a registered IPC endpoint (strict JSON argument types, no coercion; string args max 4096 chars).",
-            Json.Schema(
-                ("pluginName", "string", "InternalName of the target plugin", true),
-                ("methodName", "string", "Registered IPC method name", true),
-                ("value", "integer or boolean or string", "Exact JSON argument for single-argument signatures; strings are limited to 4096 characters; omit for zero-argument signatures", false)),
-            args => CallEndpoint(svc, hub, args), mutating: true);
-
-        registry.Add(
-            "list_ipc_endpoints",
-            "List IPC endpoints",
-            "List endpoints registered via register_ipc_endpoint, optionally filtered by plugin.",
-            Json.Schema(
-                ("pluginName", "string", "Optional: only endpoints of this plugin", false)),
-            args => ListEndpoints(hub, args));
-
-        registry.Add(
-            "plugin_data_subscribe",
-            "Subscribe to plugin data",
-            "Buffer IPC push payloads under a key in a dedicated queue drained by plugin_data_poll.",
-            Json.Schema(
-                ("key", "string", "Push-channel key (tag) to retain", true),
-                ("capacity", "integer", "Retained entries before the oldest are dropped (16-10000, default 1000)", false)),
-            args => SubscribeData(hub, args));
-
-        registry.Add(
-            "plugin_data_poll",
-            "Poll subscribed plugin data",
-            "Drain queued payloads for a subscribed push key (oldest first, removed on read).",
-            Json.Schema(
-                ("key", "string", "Key passed to plugin_data_subscribe", true),
-                ("maxItems", "integer", "Max entries to drain (1-10000, default 200)", false)),
-            args => PollData(hub, args));
-
-        registry.Add(
-            "plugin_data_unsubscribe",
-            "Unsubscribe from plugin data",
-            "Stop retaining payloads for a subscribed push key and discard its queue.",
-            Json.Schema(
-                ("key", "string", "Key passed to plugin_data_subscribe", true)),
-            args => UnsubscribeData(hub, args));
     }
 
     private static JObject QueryPushData(IpcHub hub, JObject args)
@@ -147,7 +119,7 @@ internal static class PluginBridgeTools
 
         var endpoint = hub.Endpoints.Find(pluginName, methodName);
         if (endpoint is null)
-            throw new ToolException($"{pluginName}.{methodName} is not registered; call register_ipc_endpoint first");
+            throw new ToolException($"{pluginName}.{methodName} is not registered; call plugin_ipc(action=register) first");
 
         var argumentJson = args.TryGetValue("value", out var valueTok)
             ? valueTok.ToString(Newtonsoft.Json.Formatting.None)
@@ -225,7 +197,7 @@ internal static class PluginBridgeTools
         var maxItems = Math.Clamp(args.Value<int?>("maxItems") ?? 200, 1, 10000);
         var result = hub.PushData.PollSnapshot(key, maxItems);
         if (result is null)
-            throw new ToolException($"'{key}' is not subscribed; call plugin_data_subscribe first");
+            throw new ToolException($"'{key}' is not subscribed; call plugin_bridge_query(action=subscribe) first");
 
         var (drained, subscription) = result.Value;
         return new JObject
