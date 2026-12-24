@@ -1038,12 +1038,12 @@ internal static class Program
             var compactSearch = await CallAsync(http, baseUrl, compactSession,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 220, method = "tools/call", @params = new {
                     name = "search_tools", arguments = new { query = "network_capture_parse" } } })).ConfigureAwait(false);
-            var (searchPayload, searchError) = UnwrapToolResult(compactSearch);
+            var (compactSearchPayload, compactSearchError) = UnwrapToolResult(compactSearch);
             Check("search_tools finds hidden tool with inputSchema in compact mode",
-                !searchError && searchPayload is not null &&
-                searchPayload.Contains("network_capture_parse", StringComparison.Ordinal) &&
-                searchPayload.Contains("inputSchema", StringComparison.Ordinal),
-                FirstLine(searchPayload));
+                !compactSearchError && compactSearchPayload is not null &&
+                compactSearchPayload.Contains("network_capture_parse", StringComparison.Ordinal) &&
+                compactSearchPayload.Contains("inputSchema", StringComparison.Ordinal),
+                FirstLine(compactSearchPayload));
 
             var compactInvokeRead = await CallAsync(http, baseUrl, compactSession,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 221, method = "tools/call", @params = new {
