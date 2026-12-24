@@ -67,12 +67,20 @@ internal static partial class ImGuiInputTools
             "Read Dear ImGui frame metrics, layout, or wait",
             "Read completed-frame metrics (metrics), window layout/draw commands (layout), or wait N ImGui frames (wait).",
             frameSchema,
-            args => args.Value<string>("action") switch
+            args =>
             {
-                "metrics" => ReadRenderedFrame(ImGuiMetricsTools.ReadMetrics),
-                "layout" => ReadRenderedFrame(context => ImGuiMetricsTools.ReadWindowLayout(context, ImGuiMetricsTools.ParseLayoutQuery(args))),
-                "wait" => RunAsync(Prepare(JobWait(args), args)),
-                _ => throw new ToolException("action must be one of: metrics, layout, wait"),
+                switch (args.Value<string>("action"))
+                {
+                    case "metrics":
+                        return ReadRenderedFrame(ImGuiMetricsTools.ReadMetrics);
+                    case "layout":
+                        var query = ImGuiMetricsTools.ParseLayoutQuery(args);
+                        return ReadRenderedFrame(context => ImGuiMetricsTools.ReadWindowLayout(context, query));
+                    case "wait":
+                        return RunAsync(Prepare(JobWait(args), args));
+                    default:
+                        throw new ToolException("action must be one of: metrics, layout, wait");
+                }
             });
 
         var inputSchema = Json.SchemaWithEnum("action",
