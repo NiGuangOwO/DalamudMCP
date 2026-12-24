@@ -71,9 +71,9 @@ internal static class MemoryTools
             "Scan signature",
             "Scan a game module section for a byte pattern with ?? wildcards using Dalamud's signature scanner.",
             Json.SchemaWithEnum(
-                "section", new[] { "text", "data", "rdata", "module" }, "Which section to scan (default text)", false,
-                ("signature", "string", "Byte pattern with ?? wildcards, e.g. \"48 8B 05 ?? ?? ?? ??\"", true),
-                ("maxResults", "integer", "Maximum matches to return (default 1, 0 means up to 4096; maximum 4096). Single text scans retain SDK E8/E9 resolution; other scans return raw match addresses.", false)),
+                "section", new[] { "text", "data", "rdata", "module" }, "Section (default text).", false,
+                ("signature", "string", "Pattern with ?? wildcards.", true),
+                ("maxResults", "integer", "Max matches (default 1; 0=up to 4096).", false)),
             args => ScanSignature(svc, args));
 
         registry.Add(
@@ -81,13 +81,13 @@ internal static class MemoryTools
             "Read object memory",
             "Read memory at a resolved game object's address plus an offset (by entityId, objectIndex, localPlayer, or address).",
             Json.SchemaWithEnum(
-                "format", ReadFormats, "How to decode the bytes (default hexdump)", false,
-                ("entityId", "integer", "Object entity id (from get_game_objects)", false),
-                ("objectIndex", "integer", "Object table index", false),
-                ("localPlayer", "boolean", "Read from the local player's object address", false),
-                ("address", "string", "Read from this absolute object address instead of resolving one", false),
-                ("offset", "integer", "Byte offset from the object's base address (default 0)", false),
-                ("length", "integer", "Bytes to read (default 64)", false)),
+                "format", ReadFormats, "Decode format (default hexdump).", false,
+                ("entityId", "integer", "Object entity id.", false),
+                ("objectIndex", "integer", "Object table index.", false),
+                ("localPlayer", "boolean", "Use local player.", false),
+                ("address", "string", "Explicit object address.", false),
+                ("offset", "integer", "Byte offset (default 0).", false),
+                ("length", "integer", "Bytes to read (default 64).", false)),
             args => ReadObjectMemory(svc, args));
     }
 

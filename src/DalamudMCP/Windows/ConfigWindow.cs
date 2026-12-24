@@ -128,6 +128,61 @@ public sealed class ConfigWindow : Window
 
         ImGui.Spacing();
 
+        var modeIndex = config.ToolExposureMode switch
+        {
+            Mcp.ToolExposure.Toolsets => 1,
+            Mcp.ToolExposure.Full => 2,
+            _ => 0,
+        };
+        var modeLabels = string.Join("\0", new[]
+        {
+            Localization.T("ui.modeCompact"),
+            Localization.T("ui.modeToolsets"),
+            Localization.T("ui.modeFull"),
+        }) + "\0";
+        ImGui.SetNextItemWidth(260);
+        if (ImGui.Combo(Localization.T("ui.toolExposure"), ref modeIndex, modeLabels, 3))
+        {
+            config.ToolExposureMode = modeIndex switch
+            {
+                1 => Mcp.ToolExposure.Toolsets,
+                2 => Mcp.ToolExposure.Full,
+                _ => Mcp.ToolExposure.Compact,
+            };
+            plugin.SaveConfig();
+        }
+        ImGui.TextWrapped(Localization.T("ui.toolExposureHint"));
+
+        if (config.ToolExposureMode != Mcp.ToolExposure.Full &&
+            ImGui.CollapsingHeader(Localization.T("ui.enabledToolsets")))
+        {
+            ImGui.TextDisabled(Localization.T("ui.enabledToolsetsHint"));
+            if (ImGui.BeginTable("dalamudmcp_toolsets", 2))
+            {
+                foreach (var toolset in Mcp.Toolsets.Optional)
+                {
+                    ImGui.TableNextColumn();
+                    var enabledSet = config.EnabledToolsets.Contains(toolset.Id, StringComparer.Ordinal);
+                    if (ImGui.Checkbox(Localization.T($"ui.toolset.{toolset.Id}"), ref enabledSet))
+                    {
+                        if (enabledSet)
+                        {
+                            if (!config.EnabledToolsets.Contains(toolset.Id, StringComparer.Ordinal))
+                                config.EnabledToolsets.Add(toolset.Id);
+                        }
+                        else
+                        {
+                            config.EnabledToolsets.RemoveAll(id => string.Equals(id, toolset.Id, StringComparison.Ordinal));
+                        }
+                        plugin.SaveConfig();
+                    }
+                }
+                ImGui.EndTable();
+            }
+        }
+
+        ImGui.Spacing();
+
         var token = config.AuthToken ?? string.Empty;
         ImGui.SetNextItemWidth(320);
         if (ImGui.InputText(Localization.T("ui.authToken"), ref token, 256))

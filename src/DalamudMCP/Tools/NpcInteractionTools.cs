@@ -27,17 +27,17 @@ internal static class NpcInteractionTools
             "Optionally approach an EventNpc (up to 40 yalms via Navex/vnavmesh), interact once, wait for expectedAddon, and optionally pick menuLabel verifying expectedResultAddon.",
             Json.SchemaWithEnum(
                 "expectedAddon", ["Talk", "SelectString", "SelectIconString", "SelectYesno"],
-                "Exact initial native dialogue addon", true,
-                ("gameObjectId", "string", "Live EventNpc game object ID, decimal or 0x-prefixed hex", true),
-                ("expectedBaseId", "integer", "EventNpc baseId from get_game_objects", true),
-                ("expectedTerritoryId", "integer", "Current territory ID from get_client_state", true),
-                ("approach", "boolean", "Walk up if beyond 2.7 yalms (default false)", false),
-                ("menuLabel", "string", "Exact known popup entry label; omit to stop after opening dialogue", false),
-                ("expectedResultAddon", "string", "Different native addon that must newly appear after a menu choice", false),
-                ("expectedResultText", "string", "Optional exact visible node text in the result addon", false),
-                ("walkTimeoutMs", "integer", "Time for route planning and walking, 500–15000 ms (default 10000)", false),
-                ("uiTimeoutMs", "integer", "Time to wait for each addon, 250–4000 ms (default 3000)", false),
-                ("dryRun", "boolean", "Check current player/NPC state without moving, targeting, or interacting (default false)", false)),
+                "Expected initial dialogue addon.", true,
+                ("gameObjectId", "string", "EventNpc object ID (decimal or 0x hex).", true),
+                ("expectedBaseId", "integer", "EventNpc baseId.", true),
+                ("expectedTerritoryId", "integer", "Expected territory ID.", true),
+                ("approach", "boolean", "Walk up if >2.7 yalms (default false).", false),
+                ("menuLabel", "string", "Exact popup label to pick.", false),
+                ("expectedResultAddon", "string", "New addon expected after menu choice.", false),
+                ("expectedResultText", "string", "Expected visible text in result addon.", false),
+                ("walkTimeoutMs", "integer", "Walk timeout, 500-15000 ms (default 10000).", false),
+                ("uiTimeoutMs", "integer", "Addon wait timeout, 250-4000 ms (default 3000).", false),
+                ("dryRun", "boolean", "Validate state without acting (default false).", false)),
             async args =>
             {
                 var request = Request.Parse(args);

@@ -10,12 +10,12 @@ internal static class DalamudLogTools
         "get_dalamud_log", "Get Dalamud runtime log",
         "Read Dalamud/plugin logs captured since plugin load (works while logged out; retains 1000 entries). Poll with streamId and nextAfterId as afterId.",
         Json.Schema(
-            ("count", "integer", "Maximum entries, 1-200 (default 100)", false),
-            ("minLevel", "string", "Verbose, Debug, Information, Warning, Error or Fatal (default Verbose)", false),
-            ("source", "string", "Case-insensitive SourceContext substring, max 256 characters; absent source stays empty", false),
-            ("contains", "string", "Case-insensitive message/exception substring, max 256 characters", false),
-            ("afterId", "integer", "Return entries after this nextAfterId cursor (default 0)", false),
-            ("streamId", "string", "Previous response streamId; detects plugin reload (max 64 characters)", false)),
+            ("count", "integer", "Max entries, 1-200 (default 100).", false),
+            ("minLevel", "string", "Verbose..Fatal (default Verbose).", false),
+            ("source", "string", "SourceContext substring (<=256 chars).", false),
+            ("contains", "string", "Message/exception substring (<=256 chars).", false),
+            ("afterId", "integer", "nextAfterId cursor (default 0).", false),
+            ("streamId", "string", "Previous streamId (<=64 chars).", false)),
         args =>
         {
             var count = args.Value<int?>("count") ?? 100;

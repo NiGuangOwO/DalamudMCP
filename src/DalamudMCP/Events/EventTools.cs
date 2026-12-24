@@ -21,10 +21,10 @@ internal static class EventTools
             "Query events",
             "Query recent game events (newest first): hp/mp/gp/job/move/target/combat/map/mount/duty/fate/nearby changes.",
             Json.Schema(
-                ("types", "array of string", "Optional filter: only these event types", false),
-                ("count", "integer", "Max events to return (1-500, default 50)", false),
-                ("since", "integer", "Only events with timestamp >= this Unix ms time", false),
-                ("before", "integer", "Only events with timestamp <= this Unix ms time", false)),
+                ("types", "array of string", "Event type filter.", false),
+                ("count", "integer", "Max 1-500 (default 50).", false),
+                ("since", "integer", "Min Unix ms timestamp.", false),
+                ("before", "integer", "Max Unix ms timestamp.", false)),
             args => Query(hub, args));
 
         registry.Add(
@@ -32,14 +32,14 @@ internal static class EventTools
             "Configure event collection",
             "Update which game event categories, scan ranges, and throttle interval the event collector records.",
             Json.Schema(
-                ("playerStats", "array of string", "Player state to watch", false),
-                ("targetStats", "array of string", "Target state to watch", false),
-                ("objectRange", "integer", "Enemy scan radius in yalms (0 disables)", false),
-                ("objectTypes", "array of string", "Object categories to watch", false),
-                ("nearbyPlayerRange", "integer", "Player scan radius in yalms (0 disables)", false),
-                ("combatEvents", "array of string", "Combat events to record", false),
-                ("systemEvents", "array of string", "System events to record", false),
-                ("throttleMs", "integer", "Minimum ms between two records of one event type", false)),
+                ("playerStats", "array of string", "Player stats.", false),
+                ("targetStats", "array of string", "Target stats.", false),
+                ("objectRange", "integer", "Enemy scan radius (0=off).", false),
+                ("objectTypes", "array of string", "Object types.", false),
+                ("nearbyPlayerRange", "integer", "Player scan radius (0=off).", false),
+                ("combatEvents", "array of string", "Combat events.", false),
+                ("systemEvents", "array of string", "System events.", false),
+                ("throttleMs", "integer", "Min ms per event type.", false)),
             args => Configure(svc, hub, args));
 
         registry.Add(
@@ -57,10 +57,10 @@ internal static class EventTools
             "Wait for events",
             "Wait until a matching event newer than afterId arrives or timeout elapses (returns oldest first).",
             Json.Schema(
-                ("afterId", "integer", "Only events newer than this cursor (default: the newest so far)", false),
-                ("types", "array of string", "Optional filter: only these event types", false),
-                ("count", "integer", "Max events to return (1-500, default 100)", false),
-                ("timeoutMs", "integer", "How long to wait in milliseconds (1-30000, default 10000)", false)),
+                ("afterId", "integer", "Cursor (default: latest).", false),
+                ("types", "array of string", "Event type filter.", false),
+                ("count", "integer", "Max 1-500 (default 100).", false),
+                ("timeoutMs", "integer", "Timeout 1-30000ms (default 10000).", false)),
             args => Wait(hub, args));
     }
 

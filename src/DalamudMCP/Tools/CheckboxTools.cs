@@ -11,12 +11,12 @@ internal static unsafe class CheckboxTools
         "set_addon_checkbox", "Set a native addon checkbox",
         "Set a visible, enabled native CheckBox state and emit its addon ButtonClick notification once (idempotent; dryRun previews without input).",
         Json.Schema(
-            ("addon", "string", "Exact loaded addon name.", true),
-            ("nodeId", "integer", "Top-level CheckBox node id from list_addon_elements.", true),
-            ("checked", "boolean", "Desired native checked state; must be a JSON boolean.", true),
-            ("componentId", "integer", "Optional top-level component; scope nodeId to its ULD array.", false),
-            ("expectedChecked", "boolean", "Optional guard: refuse if the current state differs.", false),
-            ("dryRun", "boolean", "Report the control and current state without changing it.", false)),
+            ("addon", "string", "Loaded addon name.", true),
+            ("nodeId", "integer", "CheckBox node id.", true),
+            ("checked", "boolean", "Desired checked state.", true),
+            ("componentId", "integer", "Optional top-level component id.", false),
+            ("expectedChecked", "boolean", "Current state guard.", false),
+            ("dryRun", "boolean", "Preview without changing.", false)),
         Set, mutating: true);
 
     internal static bool TryReadCheckbox(nint address, out nint component, out bool isChecked)

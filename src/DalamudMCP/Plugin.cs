@@ -144,54 +144,93 @@ public sealed class Plugin : IDalamudPlugin
             Signature = e.Signature,
             Description = e.Description,
         }));
-        ClientTools.Register(registry, services);
-        ObjectTools.Register(registry, services);
-        DataTools.Register(registry, services);
-        MemoryTools.Register(registry, services);
-        StructTools.Register(registry, services);
-        UiTools.Register(registry, services, inputLifetime.Token);
-        AddonModelTools.Register(registry, services, inputLifetime.Token);
-        AddonButtonWorkflow.Register(registry, services, inputLifetime.Token);
-        addonProbe = new AddonProbeTools(registry, services);
-        CallbackTools.Register(registry, services);
-        ImGuiInputTools.Register(registry, services);
-        ImGuiMetricsTools.Register(registry);
-        InventoryTools.Register(registry, services);
-        ItemStatTools.Register(registry, services);
-        MapQueryTools.Register(registry, services);
-        TetherTools.Register(registry, services);
-        _ = new ArmouryTools(registry, services, inputLifetime.Token);
-        itemHoldings = new ItemHoldingsTools(registry, services);
-        BuddyTools.Register(registry, services);
-        ControlTools.Register(registry, services, inputLifetime.Token);
-        StrikingDummyTools.Register(registry, services, inputLifetime.Token);
-        CooldownTools.Register(registry, services);
-        combatFrames = new CombatFrameTools(registry, services);
-        GearsetTools.Register(registry, services);
-        GameWindowTools.Register(registry, services);
-        TeleportTools.Register(registry, services);
-        MovementTools.Register(registry, services);
-        NavTools.Register(registry, services);
-        MoveWorkflow.Register(registry, services, inputLifetime.Token);
-        LocalCooperation.Register(registry, () => Config.AuthToken, inputLifetime.Token);
-        NpcInteractionTools.Register(registry, services, inputLifetime.Token);
-        ChatTools.Register(registry, services, inputLifetime.Token);
-        QuestTools.Register(registry, services);
-        PluginManagementTools.Register(registry, services);
-        pluginInstaller = new PluginInstallerTools(registry, services);
-        PluginDiscoveryTools.Register(registry, services);
-        TribalQuestTools.Register(registry, services);
-        DevPluginTools.Register(registry, services);
-        AgentGuidance.Bundled.Register(registry);
-        runtimeTools = new RuntimeTools(registry, services);
-        screenshots = new ScreenshotTools(registry, services);
-        VisualInputTools.Register(registry, services, screenshots, inputLifetime.Token);
-        PluginBridgeTools.Register(registry, services, ipcHub);
-        EventTools.Register(registry, services, eventHub);
-        combatRecorder = new CombatRecorder(registry, services, chatLogHub, inputLifetime.Token);
-        networkPackets = new NetworkPacketTools(registry, services);
-        ChatLogTools.Register(registry, chatLogHub);
-        DalamudLogTools.Register(registry, dalamudLogHub);
+        using (registry.Scope(Toolsets.Player))
+        {
+            ClientTools.Register(registry, services);
+            StructTools.Register(registry, services);
+            CooldownTools.Register(registry, services);
+            BuddyTools.Register(registry, services);
+            GearsetTools.Register(registry, services);
+            QuestTools.Register(registry, services);
+            TribalQuestTools.Register(registry, services);
+        }
+        using (registry.Scope(Toolsets.World))
+        {
+            ObjectTools.Register(registry, services);
+            TetherTools.Register(registry, services);
+        }
+        using (registry.Scope(Toolsets.Inventory))
+        {
+            InventoryTools.Register(registry, services);
+            _ = new ArmouryTools(registry, services, inputLifetime.Token);
+            itemHoldings = new ItemHoldingsTools(registry, services);
+            ItemStatTools.Register(registry, services);
+        }
+        using (registry.Scope(Toolsets.Data))
+        {
+            DataTools.Register(registry, services);
+        }
+        using (registry.Scope(Toolsets.Gameplay))
+        {
+            ControlTools.Register(registry, services, inputLifetime.Token);
+            MovementTools.Register(registry, services);
+            NavTools.Register(registry, services);
+            MoveWorkflow.Register(registry, services, inputLifetime.Token);
+            TeleportTools.Register(registry, services);
+            NpcInteractionTools.Register(registry, services, inputLifetime.Token);
+            StrikingDummyTools.Register(registry, services, inputLifetime.Token);
+            MapQueryTools.Register(registry, services);
+            LocalCooperation.Register(registry, () => Config.AuthToken, inputLifetime.Token);
+            ChatTools.Register(registry, services, inputLifetime.Token);
+        }
+        using (registry.Scope(Toolsets.NativeUi))
+        {
+            UiTools.Register(registry, services, inputLifetime.Token);
+            AddonModelTools.Register(registry, services, inputLifetime.Token);
+            AddonButtonWorkflow.Register(registry, services, inputLifetime.Token);
+            addonProbe = new AddonProbeTools(registry, services);
+            CallbackTools.Register(registry, services);
+        }
+        using (registry.Scope(Toolsets.ImGui))
+        {
+            ImGuiInputTools.Register(registry, services);
+            ImGuiMetricsTools.Register(registry);
+            screenshots = new ScreenshotTools(registry, services);
+            VisualInputTools.Register(registry, services, screenshots, inputLifetime.Token);
+            GameWindowTools.Register(registry, services);
+        }
+        using (registry.Scope(Toolsets.Plugins))
+        {
+            PluginManagementTools.Register(registry, services);
+            pluginInstaller = new PluginInstallerTools(registry, services);
+            PluginDiscoveryTools.Register(registry, services);
+            DevPluginTools.Register(registry, services);
+            PluginBridgeTools.Register(registry, services, ipcHub);
+        }
+        using (registry.Scope(Toolsets.Runtime))
+        {
+            MemoryTools.Register(registry, services);
+            runtimeTools = new RuntimeTools(registry, services);
+        }
+        using (registry.Scope(Toolsets.Network))
+        {
+            networkPackets = new NetworkPacketTools(registry, services);
+        }
+        using (registry.Scope(Toolsets.Combat))
+        {
+            combatRecorder = new CombatRecorder(registry, services, chatLogHub, inputLifetime.Token);
+            combatFrames = new CombatFrameTools(registry, services);
+        }
+        using (registry.Scope(Toolsets.Events))
+        {
+            EventTools.Register(registry, services, eventHub);
+        }
+        using (registry.Scope(Toolsets.Core))
+        {
+            ChatLogTools.Register(registry, chatLogHub);
+            DalamudLogTools.Register(registry, dalamudLogHub);
+            AgentGuidance.Bundled.Register(registry);
+        }
         CallbackProbe.Initialize(interop, sigScanner);
 
         configWindow = new ConfigWindow(this, textureProvider);
@@ -253,8 +292,10 @@ public sealed class Plugin : IDalamudPlugin
             gameThread = new GameThread(framework, LogDebug, TimeSpan.FromSeconds(Config.FrameworkTimeoutSeconds));
             server = new McpServer(registry, gameThread, LogDebug)
             {
-                // Read live so editing the token takes effect without a restart.
+                // Read live so editing the token or exposure mode takes effect without a restart.
                 TokenProvider = () => string.IsNullOrEmpty(Config.AuthToken) ? null : Config.AuthToken,
+                DefaultExposureMode = () => Config.ToolExposureMode,
+                DefaultToolsets = () => Config.EnabledToolsets,
                 LogRequests = () => Config.LogRequests,
                 GuidanceMetadataProvider = () => (Newtonsoft.Json.Linq.JObject)AgentGuidance.Bundled.Manifest.DeepClone(),
                 GuidanceInstructions = AgentGuidance.Bundled.BootstrapInstructions,

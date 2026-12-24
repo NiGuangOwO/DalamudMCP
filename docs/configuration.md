@@ -14,13 +14,15 @@ Open **DalamudMCP** settings with `/dalamudmcp` or the Plugin Installer button.
 | `Port` | `18777` | Loopback TCP port (1024–65535). Falls back to an OS-assigned port if occupied. |
 | `Framework timeout (s)` | `10.0` | Max wait for framework-thread calls (0.5–120 s). |
 | `Allow mutating tools` | `false` | Expose and allow tools that change game or plugin state. |
+| `Tool exposure` (`ToolExposureMode`) | `compact` | `compact` (core + `search_tools`/`invoke_tool`/`manage_toolsets`), `toolsets` (core + selected groups + `search_tools`/`manage_toolsets`), or `full` (all tools). |
+| `Enabled toolsets` (`EnabledToolsets`) | empty | Optional toolset IDs exposed by default in `compact` or `toolsets` mode (`player`, `world`, `inventory`, `data`, `gameplay`, `native_ui`, `imgui`, `plugins`, `runtime`, `network`, `combat`, `events`). |
 | `Auth token` | empty | Optional bearer token (empty = disabled). |
 | `Max object results` | `200` | Per-query object limit (1–5000). |
 | `Max memory read (bytes)` | `65536` | Max raw-memory read size (16–1048576). |
 | `Log every MCP request` | `false` | Log method, ID, tool name, outcome, and duration. |
 | `Language` | `auto` | UI/command language (`auto` follows the game client, `en`, `zh`). |
 
-Port and timeout changes apply after clicking **Restart listener**; other settings apply immediately. Field edits save on blur (or via **Save now**). See [local client cooperation](local-cooperation.md) for multi-instance discovery when ports change.
+Port and timeout changes apply after clicking **Restart listener**; other settings apply immediately (including live tool exposure updates). Field edits save on blur (or via **Save now**). See [local client cooperation](local-cooperation.md) for multi-instance discovery when ports change.
 
 ## Endpoints & transports
 
@@ -28,11 +30,11 @@ All endpoints bind to `127.0.0.1`:
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/mcp` | POST / GET / DELETE | Streamable HTTP transport. |
-| `/sse` | GET | Legacy HTTP+SSE transport (`2024-11-05`). |
+| `/mcp` | POST / GET / DELETE | Streamable HTTP transport (supports `?mode=compact\|toolsets\|full` and `?toolsets=<csv\|all\|none>` on `initialize`). |
+| `/sse` | GET | Legacy HTTP+SSE transport (`2024-11-05`; also accepts `?mode=` and `?toolsets=`). |
 | `/messages?sessionId=...` | POST | Legacy message endpoint paired with `/sse`. |
-| `/health` | GET | Status, tool count, build MVID, sessions, and access flags. |
-| `/tools` | GET | Tool catalog summary. |
+| `/health` | GET | Status, tool counts (`tools`, `totalTools`, `exposedTools`), `exposureMode`, `enabledToolsets`, build MVID, sessions, and access flags. |
+| `/tools` | GET | Tool catalog summary (supports optional `?mode=` and `?toolsets=`). |
 | `/` | GET | Server info and endpoint list. |
 
 - Supported protocol versions: `2025-06-18`, `2025-03-26`, `2024-11-05`.
@@ -73,7 +75,7 @@ dotnet build bridge\DalamudMcpBridge\DalamudMcpBridge.csproj -c Release
 }
 ```
 
-Flags: `--port`, `--url`, `--token`, `--verbose` (env: `DALAMUD_MCP_PORT`, `DALAMUD_MCP_URL`, `DALAMUD_MCP_TOKEN`). Checks `/health` at startup, reinitializes expired sessions once, writes protocol to stdout and diagnostics to stderr.
+Flags: `--port`, `--url`, `--token`, `--mode` (`compact`|`toolsets`|`full`), `--toolsets` (`<csv>`), `--verbose` (env: `DALAMUD_MCP_PORT`, `DALAMUD_MCP_URL`, `DALAMUD_MCP_TOKEN`, `DALAMUD_MCP_MODE`, `DALAMUD_MCP_TOOLSETS`). Checks `/health` at startup, reinitializes expired sessions once while preserving mode/toolset query parameters, writes protocol to stdout and diagnostics to stderr.
 
 Quick health check:
 

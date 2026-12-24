@@ -651,6 +651,22 @@ internal static class Program
         Set(config, "CombatRecordingScope", "invalid");
         Invoke(config, "Sanitize");
         Check("invalid combat scope falls back to all", Equals(Prop(config, "CombatRecordingScope"), "all"));
+        Check("new configurations default to compact tool exposure", Equals(Prop(config, "ToolExposureMode"), "compact"));
+        Check("new configurations start with empty EnabledToolsets", (Prop(config, "EnabledToolsets") as ICollection)?.Count == 0);
+        Set(config, "ToolExposureMode", "bogus");
+        var rawToolsets = Prop(config, "EnabledToolsets") as IList;
+        rawToolsets!.Add("core");
+        rawToolsets.Add("NETWORK");
+        rawToolsets.Add("network");
+        rawToolsets.Add("invalid_ts");
+        Invoke(config, "Sanitize");
+        var cleanedToolsets = (Prop(config, "EnabledToolsets") as IEnumerable)!.Cast<object>().Select(x => x.ToString()).ToList();
+        Check("invalid ToolExposureMode falls back to compact and EnabledToolsets keeps unique optional ids",
+            Equals(Prop(config, "ToolExposureMode"), "compact") &&
+            cleanedToolsets.Count == 1 && cleanedToolsets[0] == "network",
+            $"mode={Prop(config, "ToolExposureMode")} toolsets={string.Join(",", cleanedToolsets)}");
+        cleanedToolsets.Clear();
+        (Prop(config, "EnabledToolsets") as IList)!.Clear();
         Set(config, "Port", port);
         Set(config, "Enabled", true);
         Set(config, "AutoStart", true);
@@ -957,6 +973,29 @@ internal static class Program
             Check(name + " is read-only", Equals(Prop(tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), name)), "Mutating"), false));
         Check("Plugin.ToolCount agrees with the registry", Equals(Prop(plugin, "ToolCount"), toolNames.Count));
 
+        // Toolset assignment and Localization EN/ZH parity
+        var toolsetsType = pluginAssembly.GetType("DalamudMCP.Mcp.Toolsets", true)!;
+        var allToolsetIds = ((IEnumerable)toolsetsType.GetField("All", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!)
+            .Cast<object>()
+            .Select(info => Prop(info, "Id") as string ?? string.Empty)
+            .ToHashSet(StringComparer.Ordinal);
+        var assignedToolsets = tools!.Cast<object>()
+            .Select(t => (Name: Prop(t, "Name") as string ?? "", Toolset: Prop(t, "Toolset") as string ?? ""))
+            .ToList();
+        var invalidToolsets = assignedToolsets.Where(x => !allToolsetIds.Contains(x.Toolset)).ToList();
+        var coreCount = assignedToolsets.Count(x => x.Toolset == "core");
+        Check("every registered tool belongs to a valid toolset", invalidToolsets.Count == 0,
+            string.Join(", ", invalidToolsets.Take(5).Select(x => $"{x.Name}={x.Toolset}")));
+        Check("core toolset contains exactly 15 tools", coreCount == 15, $"found {coreCount}");
+
+        var locType = pluginAssembly.GetType("DalamudMCP.Localization", true)!;
+        var enTable = (IDictionary)locType.GetField("EnglishTable", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        var zhTable = (IDictionary)locType.GetField("ChineseTable", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        var enKeys = enTable.Keys.Cast<string>().ToHashSet(StringComparer.Ordinal);
+        var zhKeys = zhTable.Keys.Cast<string>().ToHashSet(StringComparer.Ordinal);
+        Check("Localization EN and ZH tables have identical keys", enKeys.SetEquals(zhKeys),
+            $"enOnly={string.Join(",", enKeys.Except(zhKeys))} zhOnly={string.Join(",", zhKeys.Except(enKeys))}");
+
         // ------------------------------------------------------------- running
         Check("Plugin reports the listener is running", Equals(Prop(plugin, "IsRunning"), true));
         Check("Endpoint uses the configured port",
@@ -988,7 +1027,54 @@ internal static class Program
             var rootText = await root.Content.ReadAsStringAsync().ConfigureAwait(false);
             Check("GET / advertises the streamable endpoint", rootText.Contains("/mcp", StringComparison.Ordinal));
 
-            var (initBody, sessionId) = await InitializeAsync(http, baseUrl).ConfigureAwait(false);
+            // Default /mcp session uses compact mode: 15 core + 3 meta = 18 tools
+            var (_, compactSession) = await InitializeAsync(http, baseUrl).ConfigureAwait(false);
+            var compactListText = await ListAllToolsAsync(http, baseUrl, compactSession).ConfigureAwait(false);
+            var compactCount = CountToolEntries(compactListText);
+            Check("default /mcp session uses compact mode (15 core + 3 meta)", compactCount == 18, $"found {compactCount}");
+            Check("compact mode hides non-core tools like network_capture_parse",
+                !compactListText.Contains("\"name\":\"network_capture_parse\"", StringComparison.Ordinal));
+
+            var compactSearch = await CallAsync(http, baseUrl, compactSession,
+                JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 220, method = "tools/call", @params = new {
+                    name = "search_tools", arguments = new { query = "network_capture_parse" } } })).ConfigureAwait(false);
+            var (searchPayload, searchError) = UnwrapToolResult(compactSearch);
+            Check("search_tools finds hidden tool with inputSchema in compact mode",
+                !searchError && searchPayload is not null &&
+                searchPayload.Contains("network_capture_parse", StringComparison.Ordinal) &&
+                searchPayload.Contains("inputSchema", StringComparison.Ordinal),
+                FirstLine(searchPayload));
+
+            var compactInvokeRead = await CallAsync(http, baseUrl, compactSession,
+                JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 221, method = "tools/call", @params = new {
+                    name = "invoke_tool", arguments = new { name = "network_capture_status", arguments = new { } } } })).ConfigureAwait(false);
+            Check("invoke_tool executes a hidden read-only tool in compact mode", !UnwrapToolResult(compactInvokeRead).IsError);
+
+            Set(config, "AllowMutatingTools", false);
+            var compactInvokeBlocked = await CallAsync(http, baseUrl, compactSession,
+                JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 222, method = "tools/call", @params = new {
+                    name = "invoke_tool", arguments = new { name = "open_addon", arguments = new { addon = "inventory" } } } })).ConfigureAwait(false);
+            Check("invoke_tool enforces closed AllowMutatingTools gate", UnwrapToolResult(compactInvokeBlocked).IsError);
+            Set(config, "AllowMutatingTools", true);
+
+            var enableNet = await CallAsync(http, baseUrl, compactSession,
+                JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 223, method = "tools/call", @params = new {
+                    name = "manage_toolsets", arguments = new { action = "enable", toolsets = new[] { "network" } } } })).ConfigureAwait(false);
+            var compactAfterEnable = await ListAllToolsAsync(http, baseUrl, compactSession).ConfigureAwait(false);
+            Check("manage_toolsets enables network toolset for that session",
+                !UnwrapToolResult(enableNet).IsError &&
+                compactAfterEnable.Contains("\"name\":\"network_capture_parse\"", StringComparison.Ordinal));
+
+            var disableNet = await CallAsync(http, baseUrl, compactSession,
+                JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 224, method = "tools/call", @params = new {
+                    name = "manage_toolsets", arguments = new { action = "disable", toolsets = new[] { "network" } } } })).ConfigureAwait(false);
+            var compactAfterDisable = await ListAllToolsAsync(http, baseUrl, compactSession).ConfigureAwait(false);
+            Check("manage_toolsets disables network toolset for that session",
+                !UnwrapToolResult(disableNet).IsError &&
+                !compactAfterDisable.Contains("\"name\":\"network_capture_parse\"", StringComparison.Ordinal));
+
+            // Full-catalog session via /mcp?mode=full for all existing 205-tool checks and schema dumps
+            var (initBody, sessionId) = await InitializeAsync(http, baseUrl, "/mcp?mode=full").ConfigureAwait(false);
             Check("initialize returned a session id", !string.IsNullOrEmpty(sessionId), sessionId ?? "(none)");
             Check("initialize reports serverInfo.name = dalamud-mcp", initBody.Contains("dalamud-mcp", StringComparison.Ordinal));
 
@@ -2340,14 +2426,14 @@ internal static class Program
 
     // ------------------------------------------------------------ HTTP helpers
 
-    private static async Task<(string Body, string? Session)> InitializeAsync(HttpClient http, string baseUrl)
+    private static async Task<(string Body, string? Session)> InitializeAsync(HttpClient http, string baseUrl, string path = "/mcp")
     {
         var body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{" +
                    "\"protocolVersion\":\"2025-06-18\"," +
                    "\"capabilities\":{}," +
                    "\"clientInfo\":{\"name\":\"PluginLoadTest\",\"version\":\"1.0.0\"}}}";
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/mcp")
+        using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + path)
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json"),
         };

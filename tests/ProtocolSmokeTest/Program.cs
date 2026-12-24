@@ -180,7 +180,12 @@ public static class Program
 
         var echoTool = (listJson["result"]?["tools"] as JArray)?.FirstOrDefault(t => t["name"]?.Value<string>() == "echo");
         Check("tool schema is exposed", echoTool?["inputSchema"]?["properties"]?["text"] is not null);
-        Check("tool annotations mark read-only", echoTool?["annotations"]?["readOnlyHint"]?.Value<bool>() == true);
+        Check("tool annotations mark read-only and omit redundant hints",
+            echoTool?["annotations"]?["readOnlyHint"]?.Value<bool>() == true &&
+            echoTool?["annotations"]?["destructiveHint"]?.Value<bool>() == false &&
+            echoTool?["annotations"]?["title"] is null &&
+            echoTool?["annotations"]?["openWorldHint"] is null &&
+            echoTool?["annotations"]?["idempotentHint"] is null);
         Check("tool descriptions do not duplicate schema parameters",
             echoTool?["description"]?.Value<string>() == "Returns the text you send it." &&
             echoTool?["inputSchema"]?["properties"]?["text"]?["description"]?.Value<string>() == "Text to echo back.");
@@ -450,6 +455,7 @@ public static class Program
         Check("24 concurrent calls all return their own result", parallelOk);
 
         await ToolListChangeChecks.RunAsync((label, ok) => Check(label, ok));
+        await ToolListChangeChecks.RunExposureChecksAsync((label, ok) => Check(label, ok));
         await LocalCooperationChecks.RunAsync((label, ok) => Check(label, ok));
 
         // ------------------------------------------------------ stop/start

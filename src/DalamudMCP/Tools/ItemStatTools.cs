@@ -12,11 +12,11 @@ internal static class ItemStatTools
     internal static void Register(ToolRegistry registry,GameServices svc) => registry.Add(
         "get_item_stat_breakdown","Read equipment base, HQ, materia and stat-cap components",
         "Compute unsynced base/HQ/materia/cap stat breakdown for an unmelded template (itemId/isHq) or live slot (container/slot/expectedItemId).",
-        Json.Schema(("itemId","integer","Unmelded template base or HQ-encoded item ID; excludes live slot arguments.",false),
-            ("isHq","boolean","Template quality; HQ-encoded IDs imply true. Defaults false for base IDs.",false),
-            ("container","string","Live carried/equipped/armoury native container from inventory discovery; no retainer/cache reads.",false),
-            ("slot","integer","Exact physical native slot, 0..199; not UI ordering.",false),
-            ("expectedItemId","integer","Exact quality-encoded ID observed in that live slot.",false)), args => Read(svc,args));
+        Json.Schema(("itemId","integer","Template base or HQ-encoded item ID.",false),
+            ("isHq","boolean","Template HQ flag (default false).",false),
+            ("container","string","Live carried/equipped/armoury container.",false),
+            ("slot","integer","Physical slot, 0-199.",false),
+            ("expectedItemId","integer","Expected HQ-encoded item ID in slot.",false)), args => Read(svc,args));
 
     private static unsafe object Read(GameServices svc,JObject args)
     {

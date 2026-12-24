@@ -36,16 +36,16 @@ internal sealed class ScreenshotTools : IDisposable
         ui.Draw += ObserveViewport;
         registry.AddAsync("capture_game_screenshot", "Capture game screenshot",
             "Capture the restored game window via Windows Graphics Capture in a separate process (includes overlays; no desktop fallback). Use read_addon_text for ordinary UI text.",
-            Json.SchemaWithEnum("area", new[] { "client", "window" }, "client=client area, window=visible window frame (default client)", false,
-                ("save", "boolean", "Also save a PNG in the plugin captures folder (default false)", false),
-                ("ttlSeconds", "integer", "Saved-file lifetime, 60-86400 seconds (default 600)", false),
-                ("maxDimension", "integer", "Long-edge cap, 256-3840 (default 1920); never upscale", false),
-                ("includeDalamudUi", "boolean", "Compatibility option; must be true (the window is already composed)", false),
-                ("timeoutMs", "integer", "Capture deadline, 100-10000ms (default 3000); the first matching request controls the worker", false),
-                ("allowCached", "boolean", "Allow an explicitly marked cached image on timeout/failure (default false)", false),
-                ("maxCacheAgeMs", "integer", "Maximum cache age, 0-60000ms (default 15000); options must match", false),
-                ("includeImage", "boolean", "Include the PNG (default true); false requires save=true for a path-only result", false),
-                ("imageContent", "boolean", "Return native MCP image content with metadata instead of imageBase64 text (default true)", false)),
+            Json.SchemaWithEnum("area", new[] { "client", "window" }, "client (default) or window.", false,
+                ("save", "boolean", "Save PNG to captures folder (default false).", false),
+                ("ttlSeconds", "integer", "Saved-file TTL, 60-86400s (default 600).", false),
+                ("maxDimension", "integer", "Long-edge cap, 256-3840 (default 1920).", false),
+                ("includeDalamudUi", "boolean", "Must be true (already composed).", false),
+                ("timeoutMs", "integer", "Deadline, 100-10000ms (default 3000).", false),
+                ("allowCached", "boolean", "Fallback to cached image on failure (default false).", false),
+                ("maxCacheAgeMs", "integer", "Max cache age, 0-60000ms (default 15000).", false),
+                ("includeImage", "boolean", "Include PNG (default true; false needs save=true).", false),
+                ("imageContent", "boolean", "Native image content (default true).", false)),
             CaptureAsync);
     }
 

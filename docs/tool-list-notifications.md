@@ -10,14 +10,16 @@ Initialization advertises `capabilities.tools.listChanged=true`. The server send
 
 ## Changes and delivery / 检测与发送
 
-- Visible tool add/remove, `ToolRegistry.Replace` metadata/schema changes, and `NotifyChanged` after in-place schema edits invalidate the catalog. Identical metadata and hidden-tool changes do not notify.
-- While running, the listener checks the mutation gate every 100 ms (independent of requests); toggling it may add/remove mutating tools.
-- Every initialized session receives an invalidation; changes during handshake defer until `notifications/initialized`.
+- Visible tool add/remove, `ToolRegistry.Replace` metadata/schema changes, and `NotifyChanged` after in-place schema edits invalidate affected sessions. Identical metadata, hidden-tool changes, and edits outside a session's active toolsets do not notify.
+- While running, the listener checks the mutation gate and default exposure config (`ToolExposureMode`/`EnabledToolsets`) every 100 ms (independent of requests); toggling them notifies sessions whose effective catalog changes.
+- Calling `manage_toolsets` (`enable`/`disable`/`reset`) notifies only the calling session when its exposed tool list changes.
+- Every initialized session whose catalog hash changed receives an invalidation; changes during handshake defer until `notifications/initialized`.
 - At most one unread notification is coalesced per session. On HTTP SSE reconnect, unfetched invalidations are re-sent.
 - Stop, delete, expiry, and dispose close session channels; restarts invalidate old session IDs. Notifications never bypass auth or the mutation gate.
 
-- 可见工具增删、`ToolRegistry.Replace` 元数据/Schema 更新及原位修改后调用 `NotifyChanged` 会触发失效；相同内容或隐藏工具变化不通知。
-- 监听期间每 100ms 检查外部写入权限开关；切换可能显示/隐藏写入工具。
+- 可见工具增删、`ToolRegistry.Replace` 元数据/Schema 更新及原位修改后调用 `NotifyChanged` 会使受影响会话失效；相同内容、隐藏工具及未激活工具集的变化不通知。
+- 监听期间每 100ms 检查外部写入权限开关与默认暴露配置（`ToolExposureMode`/`EnabledToolsets`）；切换仅通知实际目录变化的会话。
+- 调用 `manage_toolsets`（`enable`/`disable`/`reset`）时，仅在暴露列表变化时通知当前会话。
 - 握手期间的变化延迟到 `notifications/initialized` 后发送；每会话最多合并一条未读通知，HTTP SSE 重连时未重新读取的失效会重发。
 - 停止、删除、过期、卸载关闭会话通道，重启后旧会话 ID 失效；不绕过鉴权与写入权限。
 

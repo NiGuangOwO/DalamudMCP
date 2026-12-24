@@ -31,6 +31,15 @@ public sealed class Configuration : IPluginConfiguration
     public bool AllowMutatingTools { get; set; }
 
     /// <summary>
+    /// Default MCP tool exposure mode ("compact", "toolsets", or "full").
+    /// Compact exposes core tools plus search_tools/invoke_tool/manage_toolsets to save context.
+    /// </summary>
+    public string ToolExposureMode { get; set; } = Mcp.ToolExposure.Compact;
+
+    /// <summary>Optional toolsets exposed by default when ToolExposureMode is compact or toolsets.</summary>
+    public System.Collections.Generic.List<string> EnabledToolsets { get; set; } = new();
+
+    /// <summary>
     /// Shared secret required as <c>Authorization: Bearer &lt;token&gt;</c> or
     /// <c>?token=</c>. Empty disables authentication. Loopback-only binding means
     /// any local process can reach the port, so this is the only access control.
@@ -89,6 +98,22 @@ public sealed class Configuration : IPluginConfiguration
         if (MaxObjectResults is < 1 or > 5000) MaxObjectResults = 200;
         if (MaxMemoryReadBytes is < 16 or > 1024 * 1024) MaxMemoryReadBytes = 65536;
         AuthToken ??= string.Empty;
+        ToolExposureMode = Mcp.ToolExposure.NormalizeMode(ToolExposureMode) ?? Mcp.ToolExposure.Compact;
+        if (EnabledToolsets is null)
+        {
+            EnabledToolsets = new System.Collections.Generic.List<string>();
+        }
+        else
+        {
+            var seen = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            var cleaned = new System.Collections.Generic.List<string>();
+            foreach (var entry in EnabledToolsets)
+            {
+                if (Mcp.Toolsets.NormalizeId(entry) is { } id && Mcp.Toolsets.IsOptional(id) && seen.Add(id))
+                    cleaned.Add(id);
+            }
+            EnabledToolsets = cleaned;
+        }
         if (CombatRecordingScope != "local" && CombatRecordingScope != "all") CombatRecordingScope = "all";
         CombatRecordingMaxEvents = Math.Clamp(CombatRecordingMaxEvents, 100, 50000);
         CombatRecordingMaxEncounters = Math.Clamp(CombatRecordingMaxEncounters, 1, 10);

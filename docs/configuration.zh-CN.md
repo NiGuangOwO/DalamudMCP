@@ -14,13 +14,15 @@
 | `Port` | `18777` | 本机 TCP 端口（1024–65535），被占用时回退至系统分配端口。 |
 | `Framework timeout (s)` | `10.0` | 框架线程调用超时（0.5–120 秒）。 |
 | `Allow mutating tools` | `false` | 开放可修改游戏或插件状态的工具。 |
+| `工具暴露模式`（`ToolExposureMode`） | `compact` | `compact`（核心 + `search_tools`/`invoke_tool`/`manage_toolsets`）、`toolsets`（核心 + 勾选组 + `search_tools`/`manage_toolsets`）或 `full`（全部工具）。 |
+| `默认启用的工具集`（`EnabledToolsets`） | 空 | `compact` 或 `toolsets` 模式下默认额外暴露的可选分组（`player`、`world`、`inventory`、`data`、`gameplay`、`native_ui`、`imgui`、`plugins`、`runtime`、`network`、`combat`、`events`）。 |
 | `Auth token` | 空 | 可选鉴权令牌（留空则不鉴权）。 |
 | `Max object results` | `200` | 单次对象查询上限（1–5000）。 |
 | `Max memory read (bytes)` | `65536` | 单次原始内存读取上限（16–1048576 字节）。 |
 | `Log every MCP request` | `false` | 记录方法、ID、工具名、结果与耗时。 |
 | `Language` | `auto` | 界面与命令语言（`auto` 跟随客户端、`en`、`zh`）。 |
 
-端口和超时需点击 **Restart listener（重启监听器）** 生效，其余设置立即生效。输入框失焦时自动保存（也可点 **Save now**）。多实例端口发现见[本机客户端协作](local-cooperation.md)。
+端口和超时需点击 **Restart listener（重启监听器）** 生效，其余设置（含工具暴露模式与工具集）立即生效。输入框失焦时自动保存（也可点 **Save now**）。多实例端口发现见[本机客户端协作](local-cooperation.md)。
 
 ## 端点与传输
 
@@ -28,11 +30,11 @@
 
 | 端点 | 方法 | 用途 |
 | --- | --- | --- |
-| `/mcp` | POST / GET / DELETE | Streamable HTTP 传输。 |
-| `/sse` | GET | 旧版 HTTP+SSE 传输（`2024-11-05`）。 |
+| `/mcp` | POST / GET / DELETE | Streamable HTTP 传输（`initialize` 支持 `?mode=compact\|toolsets\|full` 与 `?toolsets=<csv\|all\|none>`）。 |
+| `/sse` | GET | 旧版 HTTP+SSE 传输（`2024-11-05`，同样支持 `?mode=` 与 `?toolsets=`）。 |
 | `/messages?sessionId=...` | POST | 与 `/sse` 配对的消息端点。 |
-| `/health` | GET | 状态、工具数、构建 MVID、会话数与权限标志。 |
-| `/tools` | GET | 工具目录摘要。 |
+| `/health` | GET | 状态、工具数（`tools`、`totalTools`、`exposedTools`）、`exposureMode`、`enabledToolsets`、构建 MVID、会话数与权限标志。 |
+| `/tools` | GET | 工具目录摘要（支持可选 `?mode=` 与 `?toolsets=`）。 |
 | `/` | GET | 服务信息与端点列表。 |
 
 - 支持协议版本：`2025-06-18`、`2025-03-26`、`2024-11-05`。
@@ -73,7 +75,7 @@ dotnet build bridge\DalamudMcpBridge\DalamudMcpBridge.csproj -c Release
 }
 ```
 
-参数：`--port`、`--url`、`--token`、`--verbose`（环境变量：`DALAMUD_MCP_PORT`、`DALAMUD_MCP_URL`、`DALAMUD_MCP_TOKEN`）。启动时探测 `/health`，会话失效自动重建并重试一次；协议走 stdout，诊断走 stderr。
+参数：`--port`、`--url`、`--token`、`--mode`（`compact`|`toolsets`|`full`）、`--toolsets`（`<csv>`）、`--verbose`（环境变量：`DALAMUD_MCP_PORT`、`DALAMUD_MCP_URL`、`DALAMUD_MCP_TOKEN`、`DALAMUD_MCP_MODE`、`DALAMUD_MCP_TOOLSETS`）。启动时探测 `/health`，会话失效自动重建并重试一次（保留模式与工具集查询参数）；协议走 stdout，诊断走 stderr。
 
 快速检查：
 

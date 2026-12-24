@@ -5,9 +5,10 @@ internal static class McpInstructions
     public const string ServerInstructions =
         "Use DalamudMCP for live FFXIV/Dalamud runtime checks, UI debugging, IPC, and in-game validation. " +
         "If installed, use the dalamud-development skill. Start live work with get_client_state and get_local_player; " +
-        "when unavailable, continue source/build work and report the gap. Follow tools/list nextCursor to see all tools; " +
-        "mutating tools are hidden/refused when AllowMutatingTools is off. Refresh all pages on notifications/tools/list_changed " +
-        "(HTTP requires GET /mcp SSE; stdio requires the updated bridge). Verify actual game/plugin state after every action.\n" +
+        "when unavailable, continue source/build work and report the gap. Default compact mode exposes core tools plus " +
+        "search_tools, invoke_tool, and manage_toolsets (override per session with ?mode=full or ?toolsets=<csv>). " +
+        "Follow tools/list nextCursor to see all tools; mutating tools are hidden/refused when AllowMutatingTools is off. " +
+        "Refresh all pages on notifications/tools/list_changed (HTTP requires GET /mcp SSE; stdio requires the updated bridge). Verify actual game/plugin state after every action.\n" +
         "UI & Text: For native UI text, call read_addon_text first; use get_addon_strings(stringsOnly=true) for raw AtkValue strings " +
         "and list_addon_elements (prefer visibleOnly) for controls/paths. Use capture for visual pixels and same-frame crops " +
         "(fresh captures use Windows Graphics Capture in a separate process and require a restored window). " +
