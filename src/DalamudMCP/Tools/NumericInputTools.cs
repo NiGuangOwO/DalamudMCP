@@ -11,13 +11,13 @@ internal static unsafe class NumericInputTools
         "set_addon_numeric_input", "Set one native numeric input",
         "Set a visible, enabled native NumericInput within its live Min/Max via SDK SetValue and return actual readback (does not press Enter or confirm dialogs).",
         Json.Schema(
-            ("addon", "string", "Exact loaded native addon name.", true),
-            ("nodeId", "integer", "NumericInput node id from list_addon_elements.", true),
-            ("value", "integer", "Desired signed 32-bit integer within the control's current Min/Max.", true),
-            ("componentPath", "array of integer", "Exact component scope, outermost first (0-40 ids); empty/omitted is top-level.", false),
-            ("expectedValue", "integer", "Optional exact guard on the current native value.", false),
-            ("expectedAddonId", "integer", "Optional guard on the observed loaded-addon id.", false),
-            ("dryRun", "boolean", "Read current value/limits and validate the proposed value without editing.", false)),
+            ("addon", "string", "Loaded addon name.", true),
+            ("nodeId", "integer", "NumericInput node id.", true),
+            ("value", "integer", "Signed 32-bit value within live Min/Max.", true),
+            ("componentPath", "array of integer", "Component path (0-40 ids).", false),
+            ("expectedValue", "integer", "Current value guard.", false),
+            ("expectedAddonId", "integer", "Loaded addon id guard.", false),
+            ("dryRun", "boolean", "Preview without editing.", false)),
         Set, mutating: true);
 
     internal static int Integer(JObject args, string key)

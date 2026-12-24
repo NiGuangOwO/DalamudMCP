@@ -20,6 +20,7 @@ Never overwrite custom edits, unknown/newer revisions, symlinks, this repo's can
 ## Orient and choose tools
 
 - Call `get_client_state` then `get_local_player` first. If unavailable/logged out, continue source/build work and report what cannot be checked.
+- Default `compact` mode exposes 15 core tools plus `search_tools`, `invoke_tool`, and `manage_toolsets` to save context (use `search_tools` to discover hidden tools and schemas, `invoke_tool` to call them, or `manage_toolsets` / `?mode=full` / `?toolsets=<csv>` to expand native tool definitions).
 - Follow every `tools/list` `nextCursor` page; mutating tools are hidden when `AllowMutatingTools` is off. Refresh all pages on `notifications/tools/list_changed` (HTTP needs `GET /mcp` SSE; stdio needs the updated bridge).
 - Use [tool-selection.md](references/tool-selection.md) to pick tools, [gameplay-workflows.md](references/gameplay-workflows.md) for live test sequences, and [native-debugging.md](references/native-debugging.md) for memory/hooks/crashes.
 - **Native UI**: Read text with `read_addon_text` first (`list_addon_elements` / `get_addon_strings` for follow-up; `capture` only for pixels). Operate addons only via typed adapters, registered events, or verified `fire_addon_callback` (`dryRun=true` first). Never substitute virtual keys, window messages, coordinate clicks, or desktop automation. `input` / `imgui_*` target Dear ImGui plugin UI only.

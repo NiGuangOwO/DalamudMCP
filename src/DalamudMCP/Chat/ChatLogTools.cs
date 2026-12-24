@@ -19,13 +19,13 @@ internal static class ChatLogTools
             "Get chat log",
             "Read buffered game chat lines since plugin load (oldest first); poll with lastId as afterId.",
             Json.Schema(
-                ("count", "integer", "Max lines to return (1-500, default 100)", false),
-                ("chatType", "string", "Optional: only this chat type, e.g. Say or Party", false),
-                ("sender", "string", "Optional: only lines whose sender contains this text", false),
-                ("contains", "string", "Optional: only lines whose message contains this text", false),
-                ("afterId", "integer", "Optional: only lines with an id greater than this cursor", false),
-                ("since", "integer", "Optional: only lines at or after this Unix ms time", false),
-                ("before", "integer", "Optional: only lines at or before this Unix ms time", false)),
+                ("count", "integer", "Max lines, 1-500 (default 100).", false),
+                ("chatType", "string", "Chat type (e.g. Say, Party).", false),
+                ("sender", "string", "Sender substring.", false),
+                ("contains", "string", "Message substring.", false),
+                ("afterId", "integer", "lastId cursor.", false),
+                ("since", "integer", "Min Unix ms.", false),
+                ("before", "integer", "Max Unix ms.", false)),
             args => Query(hub, args));
     }
 

@@ -48,13 +48,13 @@ internal static partial class ImGuiInputTools
                      "imgui_key_press" or "imgui_key" or "imgui_text"))
         {
             var properties = (JObject)tool.InputSchema["properties"]!;
-            properties["expectedWindow"] = new JObject { ["type"] = "string", ["description"] = "Exact observed ImGui window name; refuse if the target changes" };
+            properties["expectedWindow"] = new JObject { ["type"] = "string", ["description"] = "Expected ImGui window guard." };
             properties["expectedId"] = new JObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue,
-                ["description"] = "Observed hovered ID for mouse input, or active ID for keyboard/text" };
+                ["description"] = "Expected hovered/active ID guard." };
         }
         ((JObject)registry.Tools.Single(t => t.Name == "imgui_key").InputSchema["properties"]!)["holdMs"] =
             new JObject { ["type"] = "integer", ["minimum"] = 50, ["maximum"] = 2000, ["default"] = 1000,
-                ["description"] = "Automatic release lease for down=true; never holds indefinitely" };
+                ["description"] = "Auto-release lease for down=true." };
         registry.AddAsync("imgui_cancel_input", "Cancel ImGui input",
             "Cancel pending/active ImGui input and release agent-owned keys/buttons. Check cleanupConfirmed.", Json.Schema(), _ => CancelAsync(), mutating: true);
     }
@@ -70,11 +70,11 @@ internal static partial class ImGuiInputTools
             "Move the ImGui pointer",
             "Move the virtual ImGui pointer to (x, y) and report hovered state (never moves OS cursor; preempted by user input).",
             Json.Schema(
-                ("x", "number", "Target X in ImGui coordinates", true),
-                ("y", "number", "Target Y in ImGui coordinates", true),
-                ("settleFrames", "integer", "Frames to hold the position before sampling (default 2)", false),
-                ("moveCursor", "boolean", "Legacy option; true is refused. System cursor movement is unsupported (default false)", false),
-                ("restoreCursor", "boolean", "Legacy option, accepted but ignored; the system cursor is never moved", false)),
+                ("x", "number", "Target X.", true),
+                ("y", "number", "Target Y.", true),
+                ("settleFrames", "integer", "Settle frames (default 2).", false),
+                ("moveCursor", "boolean", "Legacy; true is refused.", false),
+                ("restoreCursor", "boolean", "Legacy; ignored.", false)),
             args => RunAsync(Prepare(JobMouseMove(args), args)),
             mutating: true);
 
@@ -83,13 +83,13 @@ internal static partial class ImGuiInputTools
             "Click with the ImGui pointer",
             "Click inside Dear ImGui using the virtual pointer (down/up on separate frames; never moves OS cursor).",
             Json.Schema(
-                ("x", "number", "X in ImGui coordinates (omit to click where the pointer already is)", false),
-                ("y", "number", "Y in ImGui coordinates (omit to click where the pointer already is)", false),
-                ("button", "integer", "Mouse button: 0 left (default), 1 right, 2 middle", false),
-                ("double", "boolean", "Also send a second press/release pair (default false)", false),
-                ("settleFrames", "integer", "Frames to hold the position before pressing (default 3)", false),
-                ("moveCursor", "boolean", "Legacy option; true is refused. System cursor movement is unsupported (default false)", false),
-                ("restoreCursor", "boolean", "Legacy option, accepted but ignored; the system cursor is never moved", false)),
+                ("x", "number", "Target X (omit for current).", false),
+                ("y", "number", "Target Y (omit for current).", false),
+                ("button", "integer", "0 left (default), 1 right, 2 middle.", false),
+                ("double", "boolean", "Double-click (default false).", false),
+                ("settleFrames", "integer", "Settle frames (default 3).", false),
+                ("moveCursor", "boolean", "Legacy; true is refused.", false),
+                ("restoreCursor", "boolean", "Legacy; ignored.", false)),
             args => RunAsync(Prepare(JobMouseClick(args), args)),
             mutating: true);
 
@@ -98,11 +98,11 @@ internal static partial class ImGuiInputTools
             "Scroll with the ImGui pointer",
             "Scroll the Dear ImGui mouse wheel (in wheel notches), optionally moving to (x, y) first.",
             Json.Schema(
-                ("x", "number", "X in ImGui coordinates to scroll at (omit to scroll in place)", false),
-                ("y", "number", "Y in ImGui coordinates to scroll at (omit to scroll in place)", false),
-                ("deltaY", "number", "Vertical wheel delta in notches (default -3)", false),
-                ("deltaX", "number", "Horizontal wheel delta in notches (default 0)", false),
-                ("settleFrames", "integer", "Frames to hold the position before scrolling (default 2)", false)),
+                ("x", "number", "Target X (omit for current).", false),
+                ("y", "number", "Target Y (omit for current).", false),
+                ("deltaY", "number", "Vertical delta (default -3).", false),
+                ("deltaX", "number", "Horizontal delta (default 0).", false),
+                ("settleFrames", "integer", "Settle frames (default 2).", false)),
             args => RunAsync(Prepare(JobMouseScroll(args), args)),
             mutating: true);
 
@@ -111,10 +111,10 @@ internal static partial class ImGuiInputTools
             "Press a key in Dear ImGui",
             "Send a Dear ImGui key press with optional Ctrl/Shift/Alt modifiers (preempted by user input).",
             Json.Schema(
-                ("key", "string", "Dear ImGui key name, e.g. Enter, Escape, A, F1, LeftArrow", true),
-                ("ctrl", "boolean", "Hold Ctrl for the press (default false)", false),
-                ("shift", "boolean", "Hold Shift for the press (default false)", false),
-                ("alt", "boolean", "Hold Alt for the press (default false)", false)),
+                ("key", "string", "ImGui key name (e.g. Enter, Escape, A).", true),
+                ("ctrl", "boolean", "Hold Ctrl.", false),
+                ("shift", "boolean", "Hold Shift.", false),
+                ("alt", "boolean", "Hold Alt.", false)),
             args => RunAsync(Prepare(JobKeyPress(args), args)),
             mutating: true);
 
@@ -123,8 +123,8 @@ internal static partial class ImGuiInputTools
             "Set a raw ImGui key state",
             "Hold (with bounded holdMs lease) or release an agent-owned Dear ImGui key.",
             Json.Schema(
-                ("key", "string", "Dear ImGui key name, e.g. LeftCtrl, A, Enter", true),
-                ("down", "boolean", "True for key down, false for key up", true)),
+                ("key", "string", "ImGui key name.", true),
+                ("down", "boolean", "True=down, false=up.", true)),
             args => RunAsync(Prepare(JobKey(args), args)),
             mutating: true);
 
@@ -133,8 +133,8 @@ internal static partial class ImGuiInputTools
             "Type text into Dear ImGui",
             "Type UTF-8 text (including CJK) into the focused Dear ImGui input field.",
             Json.Schema(
-                ("text", "string", "Text to type", true),
-                ("charsPerFrame", "integer", $"Characters per frame (1-{TextCharsPerFrame}, default {TextCharsPerFrame})", false)),
+                ("text", "string", "Text to type.", true),
+                ("charsPerFrame", "integer", $"Chars/frame, 1-{TextCharsPerFrame} (default {TextCharsPerFrame}).", false)),
             args => RunAsync(Prepare(JobText(args), args)),
             mutating: true);
 
@@ -143,13 +143,13 @@ internal static partial class ImGuiInputTools
             "Sweep the ImGui pointer over a grid",
             "Sweep the virtual ImGui pointer across a grid to map hovered windows and IDs.",
             Json.Schema(
-                ("x0", "number", "Left edge of the rectangle, ImGui coordinates", true),
-                ("y0", "number", "Top edge of the rectangle, ImGui coordinates", true),
-                ("x1", "number", "Right edge of the rectangle, ImGui coordinates", true),
-                ("y1", "number", "Bottom edge of the rectangle, ImGui coordinates", true),
-                ("cols", "integer", "Number of sample columns (default 8)", false),
-                ("rows", "integer", "Number of sample rows (default 8)", false),
-                ("settleFrames", "integer", "Frames to hold each position before sampling (default 1)", false)),
+                ("x0", "number", "Left X.", true),
+                ("y0", "number", "Top Y.", true),
+                ("x1", "number", "Right X.", true),
+                ("y1", "number", "Bottom Y.", true),
+                ("cols", "integer", "Columns (default 8).", false),
+                ("rows", "integer", "Rows (default 8).", false),
+                ("settleFrames", "integer", "Settle frames per cell (default 1).", false)),
             args => RunAsync(Prepare(JobHoverGrid(args), args)),
             mutating: true);
 

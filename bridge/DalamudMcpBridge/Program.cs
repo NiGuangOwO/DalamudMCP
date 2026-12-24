@@ -38,7 +38,7 @@ namespace DalamudMcpBridge
             catch (ArgumentException ex)
             {
                 Console.Error.WriteLine($"[bridge] {ex.Message}");
-                Console.Error.WriteLine("usage: dalamud-mcp-bridge [--port <n>] [--url <http://host:port>] [--token <token>] [--verbose]");
+                Console.Error.WriteLine("usage: dalamud-mcp-bridge [--port <n>] [--url <http://host:port>] [--token <token>] [--mode compact|toolsets|full] [--toolsets <csv>] [--verbose]");
                 return 2;
             }
 
@@ -56,6 +56,9 @@ namespace DalamudMcpBridge
         /// <summary>Absolute base address of the plugin's HTTP listener, e.g. http://127.0.0.1:18777.</summary>
         public required string BaseUrl { get; init; }
 
+        /// <summary>Path and query string for streamable HTTP POST requests (preserves exposure overrides).</summary>
+        public string McpPath { get; init; } = "/mcp";
+
         /// <summary>Bearer token sent when the plugin has auth enabled; null when it does not.</summary>
         public string? Token { get; init; }
 
@@ -66,6 +69,8 @@ namespace DalamudMcpBridge
         {
             var baseUrl = Environment.GetEnvironmentVariable("DALAMUD_MCP_URL");
             var token = Environment.GetEnvironmentVariable("DALAMUD_MCP_TOKEN");
+            var mode = Environment.GetEnvironmentVariable("DALAMUD_MCP_MODE");
+            var toolsets = Environment.GetEnvironmentVariable("DALAMUD_MCP_TOOLSETS");
             var verbose = false;
 
             int? port = null;
@@ -98,6 +103,16 @@ namespace DalamudMcpBridge
                         token = args[i];
                         break;
 
+                    case "--mode":
+                        if (++i >= args.Length) throw new ArgumentException("--mode needs a value");
+                        mode = args[i];
+                        break;
+
+                    case "--toolsets":
+                        if (++i >= args.Length) throw new ArgumentException("--toolsets needs a value");
+                        toolsets = args[i];
+                        break;
+
                     case "--verbose":
                         verbose = true;
                         break;
@@ -123,12 +138,63 @@ namespace DalamudMcpBridge
                 throw new ArgumentException($"'{resolved}' is not a valid http(s) url");
             }
 
+            var origin = uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+            var queryParams = ParseQuery(uri.Query);
+
+            if (!string.IsNullOrWhiteSpace(mode))
+            {
+                var normalizedMode = mode.Trim().ToLowerInvariant();
+                if (normalizedMode is not ("compact" or "toolsets" or "full"))
+                    throw new ArgumentException($"--mode must be one of compact, toolsets, full (got '{mode}')");
+                queryParams["mode"] = normalizedMode;
+            }
+            else if (queryParams.TryGetValue("mode", out var urlMode) && !string.IsNullOrWhiteSpace(urlMode))
+            {
+                var normalizedUrlMode = urlMode.Trim().ToLowerInvariant();
+                if (normalizedUrlMode is not ("compact" or "toolsets" or "full"))
+                    throw new ArgumentException($"url mode must be one of compact, toolsets, full (got '{urlMode}')");
+                queryParams["mode"] = normalizedUrlMode;
+            }
+
+            if (toolsets is not null)
+                queryParams["toolsets"] = toolsets.Trim();
+
+            var mcpPath = "/mcp";
+            if (queryParams.Count > 0)
+            {
+                var encoded = string.Join("&", queryParams.Select(kv =>
+                    $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value)}"));
+                mcpPath = $"/mcp?{encoded}";
+            }
+
             return new BridgeOptions
             {
-                BaseUrl = resolved.TrimEnd('/'),
+                BaseUrl = origin,
+                McpPath = mcpPath,
                 Token = string.IsNullOrWhiteSpace(token) ? null : token,
                 Verbose = verbose,
             };
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(query)) return result;
+            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = pair.IndexOf('=');
+                if (eq < 0)
+                {
+                    result[Uri.UnescapeDataString(pair)] = string.Empty;
+                }
+                else
+                {
+                    var key = Uri.UnescapeDataString(pair[..eq]);
+                    var value = Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' '));
+                    result[key] = value;
+                }
+            }
+            return result;
         }
     }
 
@@ -192,7 +258,7 @@ namespace DalamudMcpBridge
 
         public async Task<int> RunAsync()
         {
-            Log($"bridging stdio -> {options.BaseUrl}/mcp");
+            Log($"bridging stdio -> {options.BaseUrl}{options.McpPath}");
 
             // Probe up front so a client sees a clear failure instead of a hang when
             // the game is not running or the listener is disabled.
@@ -416,7 +482,7 @@ namespace DalamudMcpBridge
         /// </summary>
         private async Task<HttpResponseMessage> PostAsync(string body, bool includeSession = true)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+            using var request = new HttpRequestMessage(HttpMethod.Post, options.McpPath)
             {
                 Content = new StringContent(body, new UTF8Encoding(false), "application/json"),
             };

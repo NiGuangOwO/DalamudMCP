@@ -691,5 +691,17 @@
       "references/tool-selection.md": "556a24c003d36c7f84f9acc5de9c0419959ee47f262daa90a668f26a1ae58ded",
       "scripts/sync_skill.py": "908d2c21f7ca29cab1c85820ca6f9dcbac42c6eb4f42cde34906091f0410a9d2"
     }
+  },
+  {
+    "revision": "08cd1f4fbc816d4260e003d1b5d68c4a89d03c2be64cc5d1b384ee8fd7f1866e",
+    "sourceCommit": "56677badf3691994dcab6ddc3cda77c7f5f4adec",
+    "files": {
+      "SKILL.md": "db8f5195b92c184c0d35c1e64ad9579f6df72f981e85f5387b6c286d2d3676a4",
+      "agents/openai.yaml": "479e010f410ffef858c46f0930f6ab9ddf01b0d5f7010ffdb317c181d7c46367",
+      "references/gameplay-workflows.md": "ad8a452063e8cfee303c122507f1512e7fef2b75d7053a8daf437f85fee7744a",
+      "references/native-debugging.md": "b10efe90f61e07e85320b863cea9bf38f6d72aaa199af3b8453023992284d689",
+      "references/tool-selection.md": "37ea5abd66a8be5b2fc4205d93a68ddbef183c8f7ce15f1bbcb7c1f5d4c781a2",
+      "scripts/sync_skill.py": "908d2c21f7ca29cab1c85820ca6f9dcbac42c6eb4f42cde34906091f0410a9d2"
+    }
   }
 ]

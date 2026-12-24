@@ -23,41 +23,41 @@ internal sealed class AddonProbeTools : IDisposable
         this.svc = svc;
         AddonDispatchTools.Register(registry);
         var schema = Json.Schema(
-            ("addon", "string", "Exact internal name of a loaded addon, e.g. Hummer.", true),
-            ("componentId", "integer", "Optional top-level component node id; scopes nodeIds to that component's UldManager.", false),
-            ("componentPath", "array of integer", "Exact component path from list_addon_elements, outermost first (0-40 ids). Empty means top-level. Do not combine with componentId.", false),
-            ("nodeIds", "array of integer", "Top-level UldManager node ids (1-32 unique ids). Component children are deliberately excluded to avoid ambiguous ids.", true));
-        registry.Add("get_addon_node_snapshot", "Read precise addon node state",
-            "Snapshot node geometry, transforms, effective visibility (plus selfVisible), addresses, animations, AtkValues, and Image atlas-part metadata.",
+            ("addon", "string", "Loaded addon name.", true),
+            ("componentId", "integer", "Optional top-level component id.", false),
+            ("componentPath", "array of integer", "Exact component path (0-40 ids; omit with componentId).", false),
+            ("nodeIds", "array of integer", "Unique node ids (1-32).", true));
+        registry.Add("get_addon_node_snapshot", "Read addon node state",
+            "Snapshot node geometry, visibility, transforms, AtkValues, and image metadata.",
             schema, Read);
         var traceSchema = (JObject)schema.DeepClone();
-        ((JObject)traceSchema["properties"]!).Add("frames", new JObject { ["type"] = "integer", ["description"] = "Number of frames to observe, 1-600 (default 180)." });
-        ((JObject)traceSchema["properties"]!).Add("intervalFrames", new JObject { ["type"] = "integer", ["description"] = "Sample every N frames, 1-60 (default 1)." });
-        registry.AddAsync("sample_addon_nodes", "Sample addon nodes over consecutive frames",
-            "Sample addon node snapshots over consecutive frames (one sampler at a time; stops on close/identity change).",
+        ((JObject)traceSchema["properties"]!).Add("frames", new JObject { ["type"] = "integer", ["description"] = "Frames to sample, 1-600 (default 180)." });
+        ((JObject)traceSchema["properties"]!).Add("intervalFrames", new JObject { ["type"] = "integer", ["description"] = "Sample interval in frames, 1-60 (default 1)." });
+        registry.AddAsync("sample_addon_nodes", "Sample addon nodes",
+            "Sample addon node snapshots over consecutive frames.",
             traceSchema, args => Sample(args));
-        registry.AddAsync("click_addon_when_node_matches", "Click once when a node reaches a width range",
-            "Watch frames and dispatch one UI event when a node matches a width range, transformed x/y anchor, or local rotation range (same-frame AtkValue guard supported; no press-and-hold).",
+        registry.AddAsync("click_addon_when_node_matches", "Click when node matches condition",
+            "Watch frames and dispatch one UI event when a node matches width, x/y alignment, or rotation.",
             Json.Schema(
-                ("addon", "string", "Exact internal addon name.", true),
-                ("observeNodeId", "integer", "Top-level node whose width is observed.", true),
-                ("clickNodeId", "integer", "Top-level visible and enabled node to click once.", true),
-                ("componentPath", "array of integer", "Optional exact component path from list_addon_elements (0-40 ids); applies to every observed/clicked node.", false),
-                ("minWidth", "integer", "Inclusive minimum width, 0-65535; required without targetNodeId.", false),
-                ("maxWidth", "integer", "Inclusive maximum width, 0-65535; required without targetNodeId.", false),
-                ("targetNodeId", "integer", "Optional top-level target marker. Match the observed right edge against its transformed horizontal center.", false),
-                ("targetFraction", "number", "Central fraction of the marker width to accept, greater than 0 and at most 1 (default 0.5). Scales with UI zoom.", false),
-                ("matchAxis", "string", "Match rightEdge (default), x, y, or rotation. x/y requires targetNodeId; rotation uses local radians and minRotation/maxRotation instead of width/target matching.", false),
-                ("minRotation", "number", "For rotation: inclusive minimum local angle in radians, -pi to pi. No wraparound.", false),
-                ("maxRotation", "number", "For rotation: inclusive maximum local angle in radians, -pi to pi. No wraparound.", false),
-                ("observeAnchor", "number", "For x/y: fraction along observed node, 0-1 (default 0).", false),
-                ("targetAnchor", "number", "For x/y: fraction along target node, 0-1 (default 0).", false),
-                ("guardValueIndex", "integer", "Optional integer AtkValue index, 0-31; requires guardValue or guardValues.", false),
-                ("guardValue", "integer", "Expected integer AtkValue at guardValueIndex; input is sent only while it matches.", false),
-                ("guardValues", "array of integer", "Alternative to guardValue: 1-16 accepted integer values at guardValueIndex.", false),
-                ("frames", "integer", "Maximum frames to wait, 1-600 (default 180).", false),
-                ("event", "string", "UI event name accepted by click_addon_element (default buttonPress).", false),
-                ("param", "integer", "Explicit event parameter, if needed.", false)),
+                ("addon", "string", "Loaded addon name.", true),
+                ("observeNodeId", "integer", "Observed node id.", true),
+                ("clickNodeId", "integer", "Visible enabled node id to click.", true),
+                ("componentPath", "array of integer", "Optional component path (0-40 ids).", false),
+                ("minWidth", "integer", "Min width, 0-65535.", false),
+                ("maxWidth", "integer", "Max width, 0-65535.", false),
+                ("targetNodeId", "integer", "Target marker node id.", false),
+                ("targetFraction", "number", "Accepted marker center fraction, (0,1] (default 0.5).", false),
+                ("matchAxis", "string", "rightEdge (default), x, y, or rotation.", false),
+                ("minRotation", "number", "Min local radians [-pi, pi].", false),
+                ("maxRotation", "number", "Max local radians [-pi, pi].", false),
+                ("observeAnchor", "number", "Observed anchor fraction, 0-1 (default 0).", false),
+                ("targetAnchor", "number", "Target anchor fraction, 0-1 (default 0).", false),
+                ("guardValueIndex", "integer", "AtkValue index guard, 0-31.", false),
+                ("guardValue", "integer", "Expected integer AtkValue.", false),
+                ("guardValues", "array of integer", "Accepted integer AtkValues (1-16).", false),
+                ("frames", "integer", "Max frames to wait, 1-600 (default 180).", false),
+                ("event", "string", "UI event (default buttonPress).", false),
+                ("param", "integer", "Optional event param.", false)),
             ClickWhen, mutating: true);
     }
 

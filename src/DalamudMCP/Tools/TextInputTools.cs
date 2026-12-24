@@ -17,13 +17,13 @@ internal static unsafe class TextInputTools
         "set_addon_text_input", "Set a native addon text input",
         "Replace text in a visible, enabled native TextInput (not Dear ImGui; max 256 UTF-8 bytes) via SDK SetText and return actual text/exactMatch (does not submit or press Enter).",
         Json.Schema(
-            ("addon", "string", "Exact loaded native addon name.", true),
-            ("nodeId", "integer", "TextInput node id from list_addon_elements.", true),
-            ("text", "string", "Plain text, at most 256 UTF-8 bytes. Empty clears; controls and invalid Unicode are refused.", true),
-            ("componentPath", "array of integer", "Exact component path, outermost first (0-40 ids). Empty/omitted means top-level only.", false),
-            ("expectedText", "string", "Optional exact guard on current evaluated text.", false),
-            ("expectedAddonId", "integer", "Optional loaded addon id guard; re-discover after replacement.", false),
-            ("dryRun", "boolean", "Read current text and report the intended edit without applying it.", false)),
+            ("addon", "string", "Loaded addon name.", true),
+            ("nodeId", "integer", "TextInput node id.", true),
+            ("text", "string", "Single-line UTF-8 text (<=256 bytes; empty clears).", true),
+            ("componentPath", "array of integer", "Component path (0-40 ids).", false),
+            ("expectedText", "string", "Current text guard.", false),
+            ("expectedAddonId", "integer", "Loaded addon id guard.", false),
+            ("dryRun", "boolean", "Preview without editing.", false)),
         Set, mutating: true);
 
     internal static string PlainText(JObject args, string key)

@@ -185,41 +185,41 @@ internal static class UiTools
         registry.Add(
             "click_addon_element",
             "Click an addon (UI window) element",
-            "Dispatch one UI event at a node via the addon's vtable (or click a list item by index). Discover nodeId/componentPath and event type first; CheckBox controls require set_addon_checkbox.",
+            "Dispatch one UI event at a node (or click a list item by index); use set_addon_checkbox for CheckBox.",
             Json.Schema(
-                ("addon", "string", "Addon name to click inside (same names open_addon accepts)", false),
-                ("addonId", "integer", "Raw AtkUnitBase id of the addon to click inside (overrides addon)", false),
-                ("nodeId", "integer", "Target node id from list_addon_elements", false),
-                ("componentId", "integer", "Optional top-level component node id. Resolve nodeId only inside this component, avoiding duplicate child ids elsewhere in the addon.", false),
-                ("componentPath", "array of integer", "Exact component path from list_addon_elements, outermost first (0-40 ids). Empty means top-level only. Do not combine with componentId; ambiguous paths are refused. Re-query after addon replacement.", false),
-                ("index", "integer", "For list components: the item index to click instead of a nodeId", false),
-                ("event", "string", "Which discovered event to dispatch: click (default), doubleClick, buttonClick, buttonPress, buttonRelease. Advanced 'registered' sends every registered handler; inspect all effects first.", false),
-                ("param", "integer", "Override the event callback param (uint32). Advanced: the game normally derives it from the node's registered handler; ClickLib-style close buttons need 0xFFFFFFFF (-1)", false)),
+                ("addon", "string", "Addon name.", false),
+                ("addonId", "integer", "Raw AtkUnitBase id (overrides addon).", false),
+                ("nodeId", "integer", "Target node id.", false),
+                ("componentId", "integer", "Optional top-level component id.", false),
+                ("componentPath", "array of integer", "Exact component path (0-40 ids; omit with componentId).", false),
+                ("index", "integer", "List item index (instead of nodeId).", false),
+                ("event", "string", "click (default), doubleClick, buttonClick, buttonPress, buttonRelease, or registered.", false),
+                ("param", "integer", "Override callback param (uint32; close buttons often need -1).", false)),
             args => ClickAddonElement(args),
             mutating: true);
 
         registry.Add(
             "get_addon_strings",
             "Read an addon (UI window)'s value table",
-            "Read raw AtkValue entries (index, type, value) from a loaded addon. Prefer read_addon_text for ordinary UI text.",
+            "Read raw AtkValue entries (index, type, value). Prefer read_addon_text for UI text.",
             Json.Schema(
-                ("addon", "string", "Addon name to read (same names open_addon accepts)", false),
-                ("addonId", "integer", "Raw AtkUnitBase id to read (overrides addon)", false),
-                ("maxValues", "integer", "Maximum entries to report (1-500, default 200)", false),
-                ("stringsOnly", "boolean", "Only report string-typed values (default false)", false)),
+                ("addon", "string", "Addon name.", false),
+                ("addonId", "integer", "Raw AtkUnitBase id (overrides addon).", false),
+                ("maxValues", "integer", "Max entries, 1-500 (default 200).", false),
+                ("stringsOnly", "boolean", "Only string values (default false).", false)),
             args => GetAddonStrings(args));
 
         registry.AddAsync(
             "select_addon_menu_item",
             "Select an item in an addon (UI window) menu",
-            "Select an entry in SelectString or SelectIconString by label or zero-based menu ordinal (not AtkValue index). Refuses ambiguous labels; use dryRun to preview.",
+            "Select a SelectString/SelectIconString entry by label or zero-based menu ordinal.",
             Json.Schema(
-                ("addon", "string", "Exact loaded SelectString or SelectIconString name; alternatively supply addonId", false),
-                ("addonId", "integer", "Observed loaded addon ID; if addon is also supplied both must match", false),
-                ("label", "string", "Menu entry label to select (required unless index is given)", false),
-                ("index", "integer", "Zero-based menu ordinal from the native popup", false),
-                ("containsMatch", "boolean", "Match labels by substring instead of exact (default false)", false),
-                ("dryRun", "boolean", "Report the entry that would be selected without activating it", false)),
+                ("addon", "string", "SelectString or SelectIconString name.", false),
+                ("addonId", "integer", "Observed addon id.", false),
+                ("label", "string", "Menu entry label (unless index given).", false),
+                ("index", "integer", "Zero-based menu ordinal.", false),
+                ("containsMatch", "boolean", "Substring match (default false).", false),
+                ("dryRun", "boolean", "Preview without selecting.", false)),
             args => SelectAddonMenuItemAsync(svc, args, inputLifetime),
             mutating: true);
 
@@ -451,18 +451,18 @@ internal static class UiTools
     private static JObject ElementQuerySchema()
     {
         var schema = Json.Schema(
-            ("addon", "string", "Exact loaded addon name from list_loaded_addons; not restricted by open_addon.", false),
-            ("addonId", "integer", "Raw loaded-addon id (overrides addon).", false),
-            ("maxDepth", "integer", "Maximum component nesting depth, 1-40 (default 12).", false),
-            ("maxNodes", "integer", "Maximum matching results, 1-500 (default 100).", false),
-            ("allNodes", "boolean", "Include unlabeled/nonclickable nodes (default false).", false),
-            ("label", "string", "Trimmed case-insensitive exact label, up to 256 characters.", false),
-            ("containsMatch", "boolean", "Use label substring matching (default false); returns all matches, never auto-selects.", false),
-            ("componentType", "string", "Filter by native widget kind, e.g. Button or CheckBox.", false),
-            ("visibleOnly", "boolean", "Only effectively visible nodes, including addon, ancestors and owning components (default false). Unknown visibility is excluded.", false),
-            ("enabledOnly", "boolean", "Only enabled nodes (default false).", false),
-            ("clickableOnly", "boolean", "Only nodes classified clickable (default false).", false),
-            ("detail", "string", "compact omits geometry/type/depth; full preserves diagnostic fields (default full).", false));
+            ("addon", "string", "Loaded addon name.", false),
+            ("addonId", "integer", "Raw addon id (overrides addon).", false),
+            ("maxDepth", "integer", "Max depth, 1-40 (default 12).", false),
+            ("maxNodes", "integer", "Max results, 1-500 (default 100).", false),
+            ("allNodes", "boolean", "Include unlabeled/nonclickable nodes.", false),
+            ("label", "string", "Case-insensitive exact label (<=256 chars).", false),
+            ("containsMatch", "boolean", "Substring label match (default false).", false),
+            ("componentType", "string", "Filter by native widget kind.", false),
+            ("visibleOnly", "boolean", "Only effectively visible nodes.", false),
+            ("enabledOnly", "boolean", "Only enabled nodes.", false),
+            ("clickableOnly", "boolean", "Only clickable nodes.", false),
+            ("detail", "string", "compact or full (default full).", false));
         schema["properties"]!["detail"]!["enum"] = new JArray("compact", "full");
         schema["properties"]!["componentType"]!["enum"] = new JArray(Enum.GetNames<ComponentType>());
         return schema;
@@ -471,16 +471,16 @@ internal static class UiTools
     private static JObject AddonTextSchema()
     {
         var schema = Json.Schema(
-            ("addon", "string", "Exact loaded addon name from list_loaded_addons; not restricted by open_addon.", false),
-            ("addonId", "integer", "Raw loaded-addon id (alternative to addon).", false),
-            ("contains", "string", "Optional case-insensitive literal text filter, up to 256 characters; returns all matches.", false),
-            ("visibleOnly", "boolean", "Only effectively visible UI text and skip AtkValue text from a hidden addon (default true).", false),
-            ("includeNodeText", "boolean", "Read Text/Button/List labels from the addon node tree (default true).", false),
-            ("includeAtkValues", "boolean", "Read string-valued AtkValue entries (default true).", false),
-            ("maxNodeTexts", "integer", "Maximum node labels returned, 1-500 (default 100).", false),
-            ("maxValueTexts", "integer", "Maximum AtkValue strings returned, 1-500 (default 100).", false),
-            ("maxTextLength", "integer", "Maximum characters retained per text item, 32-4096 (default 512).", false),
-            ("maxDepth", "integer", "Maximum component nesting depth, 1-40 (default 12).", false));
+            ("addon", "string", "Loaded addon name.", false),
+            ("addonId", "integer", "Raw addon id.", false),
+            ("contains", "string", "Case-insensitive text filter (<=256 chars).", false),
+            ("visibleOnly", "boolean", "Only effectively visible text (default true).", false),
+            ("includeNodeText", "boolean", "Include node labels (default true).", false),
+            ("includeAtkValues", "boolean", "Include string AtkValues (default true).", false),
+            ("maxNodeTexts", "integer", "Max node labels, 1-500 (default 100).", false),
+            ("maxValueTexts", "integer", "Max AtkValue strings, 1-500 (default 100).", false),
+            ("maxTextLength", "integer", "Max chars per item, 32-4096 (default 512).", false),
+            ("maxDepth", "integer", "Max depth, 1-40 (default 12).", false));
         var props = (JObject)schema["properties"]!;
         props["visibleOnly"]!["default"] = true;
         props["includeNodeText"]!["default"] = true;

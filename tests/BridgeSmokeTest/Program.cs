@@ -88,6 +88,7 @@ namespace BridgeSmokeTest
             await RunAuthChecksAsync(bridgePath, server, port).ConfigureAwait(false);
             await RunRecoveryChecksAsync(bridgePath).ConfigureAwait(false);
             await RunNotificationChecksAsync(bridgePath).ConfigureAwait(false);
+            await RunExposureOverrideChecksAsync(bridgePath).ConfigureAwait(false);
 
             Console.WriteLine();
             Console.WriteLine($"{checks - failures}/{checks} checks passed");
@@ -460,7 +461,104 @@ namespace BridgeSmokeTest
             }
         }
 
-        private static Process StartBridge(string path, int port, string? token = null)
+        private static async Task RunExposureOverrideChecksAsync(string bridgePath)
+        {
+            var registry = new ToolRegistry { AllowMutating = () => false };
+            using (registry.Scope(Toolsets.Core))
+                registry.Add("core_ping", "Core", "Core ping.", Json.Schema(), _ => new { ok = true });
+            using (registry.Scope(Toolsets.Network))
+                registry.Add("net_read", "Net", "Net read.", Json.Schema(), _ => new { ok = true });
+            using (registry.Scope(Toolsets.Data))
+                registry.Add("data_read", "Data", "Data read.", Json.Schema(), _ => new { ok = true });
+
+            using var server = new McpServer(registry, new InlineGameThread(), _ => { })
+            {
+                DefaultExposureMode = () => ToolExposure.Compact,
+            };
+            server.Start(0);
+            var port = server.Port;
+
+            static HashSet<string> ListedNames(JsonNode? reply) =>
+                reply?["result"]?["tools"]?.AsArray()
+                    .Select(t => t?["name"]?.GetValue<string>() ?? string.Empty)
+                    .ToHashSet(StringComparer.Ordinal)
+                ?? new HashSet<string>(StringComparer.Ordinal);
+
+            // Case 1: --mode toolsets --toolsets network preserved across initial handshake AND restart re-handshake
+            using (var bridge = StartBridge(bridgePath, port, extraArgs: new[] { "--mode", "toolsets", "--toolsets", "network" }))
+            {
+                var stderr = bridge.StandardError.ReadToEndAsync();
+                _ = await ExchangeAsync(bridge,
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bridge-exposure\",\"version\":\"1.0\"}}}",
+                    expectReply: true).ConfigureAwait(false);
+                await ExchangeAsync(bridge,
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+                    expectReply: false).ConfigureAwait(false);
+
+                var beforeRestart = ListedNames(await ExchangeAsync(bridge,
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
+                    expectReply: true).ConfigureAwait(false));
+                Check("bridge --mode toolsets --toolsets network filters initial catalog",
+                    beforeRestart.Contains("core_ping") && beforeRestart.Contains("net_read") &&
+                    !beforeRestart.Contains("data_read") && !beforeRestart.Contains("invoke_tool"),
+                    string.Join(",", beforeRestart));
+
+                // Restart server on the same port to invalidate the session and force bridge re-handshake
+                server.Stop();
+                server.Start(port);
+                await WriteAsync(bridge,
+                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{}}").ConfigureAwait(false);
+                var seen = new List<string>();
+                JsonNode? afterRestartReply = null;
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    var msg = await ReadReplyAsync(bridge, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    if (msg is null) { seen.Add("(null)"); break; }
+                    seen.Add(msg.ToJsonString());
+                    if (msg["id"]?.GetValue<int>() == 3)
+                    {
+                        afterRestartReply = msg;
+                        break;
+                    }
+                }
+                var afterRestart = ListedNames(afterRestartReply);
+                bridge.StandardInput.Close();
+                var exited = await WaitForExitAsync(bridge, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                var stderrText = await stderr.ConfigureAwait(false);
+                var okAfterRestart = afterRestart.Contains("core_ping") && afterRestart.Contains("net_read") &&
+                    !afterRestart.Contains("data_read") && !afterRestart.Contains("invoke_tool");
+                Check("bridge preserves --mode and --toolsets across automatic re-handshake",
+                    okAfterRestart,
+                    okAfterRestart ? string.Join(",", afterRestart) : $"names={string.Join(",", afterRestart)} seen={string.Join(" | ", seen)}");
+                if (!okAfterRestart) Console.WriteLine("--- exposure bridge stderr ---\n" + stderrText);
+                Check("exposure bridge exits cleanly", exited);
+            }
+
+            // Case 2: --url query params (?mode=full) preserved cleanly
+            using (var bridge = StartBridge(bridgePath, port, extraArgs: new[] { "--url", $"http://127.0.0.1:{port}/mcp?mode=full" }, omitPort: true))
+            {
+                var stderr = bridge.StandardError.ReadToEndAsync();
+                _ = await ExchangeAsync(bridge,
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bridge-url-mode\",\"version\":\"1.0\"}}}",
+                    expectReply: true).ConfigureAwait(false);
+                await ExchangeAsync(bridge,
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+                    expectReply: false).ConfigureAwait(false);
+
+                var fullNames = ListedNames(await ExchangeAsync(bridge,
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
+                    expectReply: true).ConfigureAwait(false));
+                Check("bridge preserves ?mode=full from --url",
+                    fullNames.SetEquals(new[] { "core_ping", "net_read", "data_read" }),
+                    string.Join(",", fullNames));
+
+                bridge.StandardInput.Close();
+                Check("url-mode bridge exits cleanly", await WaitForExitAsync(bridge, TimeSpan.FromSeconds(15)).ConfigureAwait(false));
+                _ = await stderr.ConfigureAwait(false);
+            }
+        }
+
+        private static Process StartBridge(string path, int port, string? token = null, string[]? extraArgs = null, bool omitPort = false)
         {
             var info = new ProcessStartInfo
             {
@@ -475,12 +573,21 @@ namespace BridgeSmokeTest
             };
             info.Environment.Remove("DALAMUD_MCP_URL");
             info.Environment.Remove("DALAMUD_MCP_TOKEN");
-            info.ArgumentList.Add("--port");
-            info.ArgumentList.Add(port.ToString());
+            info.Environment.Remove("DALAMUD_MCP_MODE");
+            info.Environment.Remove("DALAMUD_MCP_TOOLSETS");
+            if (!omitPort)
+            {
+                info.ArgumentList.Add("--port");
+                info.ArgumentList.Add(port.ToString());
+            }
             if (token is not null)
             {
                 info.ArgumentList.Add("--token");
                 info.ArgumentList.Add(token);
+            }
+            if (extraArgs is not null)
+            {
+                foreach (var arg in extraArgs) info.ArgumentList.Add(arg);
             }
 
             info.ArgumentList.Add("--verbose");

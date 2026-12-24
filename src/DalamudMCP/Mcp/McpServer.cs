@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
@@ -36,6 +37,12 @@ public sealed class McpServer : IDisposable
 
     public const string ServerName = "dalamud-mcp";
     public const string ServerVersion = "1.0.0";
+    internal const string SearchToolsName = "search_tools";
+    internal const string InvokeToolName = "invoke_tool";
+    internal const string ManageToolsetsName = "manage_toolsets";
+    private const int DefaultSearchLimit = 15;
+    private const int MaxSearchLimit = 50;
+    private const int MaxSearchSchemas = 10;
 
     private readonly ToolRegistry registry;
     private readonly IGameThread gameThread;
@@ -49,6 +56,7 @@ public sealed class McpServer : IDisposable
     private readonly CancellationTokenSource cts = new();
     private Timer? catalogTimer;
     private bool notificationsEnabled;
+    private string? lastDefaultExposureKey;
     private int disposed;
     private const string ToolsChangedMessage = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}";
 
@@ -67,6 +75,12 @@ public sealed class McpServer : IDisposable
     /// <summary>Supplies the auth token required on requests, or null when auth is disabled.</summary>
     public Func<string?> TokenProvider { get; set; } = () => null;
 
+    /// <summary>Supplies the default tool exposure mode for sessions without a query override.</summary>
+    public Func<string> DefaultExposureMode { get; set; } = () => ToolExposure.Full;
+
+    /// <summary>Supplies the default optional toolsets enabled for sessions without a query override.</summary>
+    public Func<IEnumerable<string>> DefaultToolsets { get; set; } = Array.Empty<string>;
+
     /// <summary>Current bundled guidance; optional so standalone protocol hosts stay independent.</summary>
     public Func<JObject?>? GuidanceMetadataProvider { get; set; }
     public string GuidanceInstructions { get; set; } = string.Empty;
@@ -83,6 +97,7 @@ public sealed class McpServer : IDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         Stop();
         registry.RefreshCatalog();
+        lastDefaultExposureKey = ComputeDefaultExposureKey();
         LocalInstanceId = Guid.NewGuid();
         try { http.Start(port); }
         catch (SocketException ex) when (useAvailablePortOnConflict && ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
@@ -94,7 +109,7 @@ public sealed class McpServer : IDisposable
         registry.CatalogChanged += OnCatalogChanged;
         catalogTimer = new Timer(_ =>
         {
-            try { registry.RefreshCatalog(); }
+            try { CheckCatalogUpdates(); }
             catch (Exception ex) { log($"catalog change check failed: {ex.GetType().Name}: {ex.Message}"); }
         }, null, 100, 100);
     }
@@ -116,13 +131,67 @@ public sealed class McpServer : IDisposable
         http.Stop();
     }
 
-    private void OnCatalogChanged()
+    private void CheckCatalogUpdates()
     {
+        registry.RefreshCatalog();
+        var key = ComputeDefaultExposureKey();
+        var exposureChanged = false;
+        lock (sessionLock)
+        {
+            if (!string.Equals(lastDefaultExposureKey, key, StringComparison.Ordinal))
+            {
+                lastDefaultExposureKey = key;
+                exposureChanged = true;
+            }
+        }
+        if (exposureChanged) NotifyCatalogChanged();
+    }
+
+    private void OnCatalogChanged() => NotifyCatalogChanged();
+
+    private void NotifyCatalogChanged()
+    {
+        var snapshot = registry.VisibleSnapshot();
+        var allowMutating = registry.AllowMutating();
+        var defaultMode = NormalizeDefaultMode();
+        var defaultToolsets = NormalizeDefaultToolsets();
+
+        (Session Session, string? ModeOverride, string[]? ActiveOverride, string? EmittedHash)[] targets;
         lock (sessionLock)
         {
             if (!notificationsEnabled) return;
-            foreach (var session in sessions.Values)
-                if (session.Initialized) QueueToolsChangedLocked(session);
+            targets = sessions.Values
+                .Where(s => s.Initialized)
+                .Select(s => (s, s.ModeOverride, s.ActiveToolsetsOverride?.ToArray(), s.LastEmittedCatalogHash))
+                .ToArray();
+        }
+
+        if (targets.Length == 0) return;
+
+        var changed = new List<(Session Session, string Hash)>();
+        foreach (var target in targets)
+        {
+            var mode = target.ModeOverride ?? defaultMode;
+            var active = target.ActiveOverride is not null
+                ? new HashSet<string>(target.ActiveOverride, StringComparer.Ordinal)
+                : new HashSet<string>(defaultToolsets, StringComparer.Ordinal);
+            var catalog = BuildCatalog(snapshot.Tools, allowMutating, mode, active);
+            if (!string.Equals(catalog.Hash, target.EmittedHash, StringComparison.Ordinal))
+                changed.Add((target.Session, catalog.Hash));
+        }
+
+        if (changed.Count == 0) return;
+        lock (sessionLock)
+        {
+            if (!notificationsEnabled) return;
+            foreach (var (session, hash) in changed)
+            {
+                if (sessions.ContainsKey(session.Id) && session.Initialized)
+                {
+                    session.LastEmittedCatalogHash = hash;
+                    QueueToolsChangedLocked(session);
+                }
+            }
         }
     }
 
@@ -139,7 +208,11 @@ public sealed class McpServer : IDisposable
         public required string Id { get; init; }
         public string ProtocolVersion { get; set; } = SupportedProtocolVersions[0];
         public bool Initialized { get; set; }
-        public long ListedCatalogRevision { get; set; }
+        public string? ModeOverride { get; set; }
+        public HashSet<string>? InitialToolsetsOverride { get; set; }
+        public HashSet<string>? ActiveToolsetsOverride { get; set; }
+        public string? ListedCatalogHash { get; set; }
+        public string? LastEmittedCatalogHash { get; set; }
         public bool ToolsChangedPending { get; set; }
         public DateTime LastSeen { get; set; } = DateTime.UtcNow;
 
@@ -341,7 +414,11 @@ public sealed class McpServer : IDisposable
 
     private async Task HandleHealthAsync(HttpContext ctx)
     {
+        var snapshot = registry.VisibleSnapshot();
         var allowMutating = registry.AllowMutating();
+        var mode = NormalizeDefaultMode();
+        var enabledToolsets = NormalizeDefaultToolsets();
+        var catalog = BuildCatalog(snapshot.Tools, allowMutating, mode, new HashSet<string>(enabledToolsets, StringComparer.Ordinal));
         await ctx.WriteJsonAsync(Json.Serialize(new
         {
             status = "ok",
@@ -349,9 +426,13 @@ public sealed class McpServer : IDisposable
             version = ServerVersion,
             buildMvid = typeof(McpServer).Module.ModuleVersionId,
             protocolVersions = SupportedProtocolVersions,
-            tools = registry.Visible().Count(),
+            tools = snapshot.Tools.Length,
+            totalTools = registry.Count,
+            exposedTools = catalog.Tools.Length,
+            exposureMode = mode,
+            enabledToolsets,
             toolListChanged = true,
-            toolCatalogRevision = registry.CatalogRevision,
+            toolCatalogRevision = snapshot.Revision,
             mutatingToolsEnabled = allowMutating,
             sessions = SessionCount(),
             authRequired = !string.IsNullOrEmpty(TokenProvider()),
@@ -361,14 +442,34 @@ public sealed class McpServer : IDisposable
 
     private async Task HandleToolCatalogAsync(HttpContext ctx)
     {
-        var payload = registry.Visible().Select(t => new
+        if (!TryParseExposureQuery(ctx, out var modeOverride, out var toolsetsOverride, out var error))
         {
-            t.Name,
-            t.Title,
-            t.Description,
-            mutating = t.Mutating,
+            await ctx.WriteJsonAsync(
+                Json.Serialize(new { error = "invalid_params", message = error }),
+                400, "Bad Request").ConfigureAwait(false);
+            return;
+        }
+
+        var snapshot = registry.VisibleSnapshot();
+        var allowMutating = registry.AllowMutating();
+        var mode = modeOverride ?? NormalizeDefaultMode();
+        var active = toolsetsOverride ?? new HashSet<string>(NormalizeDefaultToolsets(), StringComparer.Ordinal);
+        var catalog = BuildCatalog(snapshot.Tools, allowMutating, mode, active);
+        var payload = catalog.Tools.Select(t => new
+        {
+            name = t.Value<string>("name"),
+            title = t.Value<string>("title"),
+            description = t.Value<string>("description"),
+            toolset = GetCatalogItemToolset(t, snapshot.Tools),
+            mutating = t["annotations"]?.Value<bool?>("destructiveHint") == true,
         });
-        await ctx.WriteJsonAsync(Json.Serialize(new { tools = payload })).ConfigureAwait(false);
+        await ctx.WriteJsonAsync(Json.Serialize(new
+        {
+            exposureMode = mode,
+            activeToolsets = active.OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+            totalAvailable = snapshot.Tools.Length,
+            tools = payload,
+        })).ConfigureAwait(false);
     }
 
     // ------------------------------------------------- streamable HTTP (new)
@@ -601,9 +702,13 @@ public sealed class McpServer : IDisposable
         }
 
         session.LastSeen = DateTime.UtcNow;
-        var revision = registry.CatalogRevision;
+        var currentHash = ComputeSessionCatalog(session).Hash;
         lock (sessionLock)
-            if (session.Initialized && session.ListedCatalogRevision != revision) QueueToolsChangedLocked(session);
+            if (session.Initialized && !string.Equals(session.ListedCatalogHash, currentHash, StringComparison.Ordinal))
+            {
+                session.LastEmittedCatalogHash = currentHash;
+                QueueToolsChangedLocked(session);
+            }
 
         // Returning false below closes the socket once the stream drains, so the
         // response head must not promise keep-alive.
@@ -624,10 +729,14 @@ public sealed class McpServer : IDisposable
             session.EndSse(sse);
             // An SSE write has no application-level acknowledgement. If a client reconnects
             // without having fetched the new catalog, retain one invalidation for that session.
-            var currentRevision = registry.CatalogRevision;
+            var afterHash = ComputeSessionCatalog(session).Hash;
             lock (sessionLock)
                 if (notificationsEnabled && sessions.ContainsKey(session.Id) && session.Initialized &&
-                    session.ListedCatalogRevision != currentRevision) QueueToolsChangedLocked(session);
+                    !string.Equals(session.ListedCatalogHash, afterHash, StringComparison.Ordinal))
+                {
+                    session.LastEmittedCatalogHash = afterHash;
+                    QueueToolsChangedLocked(session);
+                }
             if (sseStarted)
                 await ctx.EndChunkedResponseAsync(CancellationToken.None).ConfigureAwait(false);
         }
@@ -663,7 +772,21 @@ public sealed class McpServer : IDisposable
 
     private async Task<bool> HandleLegacySseAsync(HttpContext ctx)
     {
+        if (!TryParseExposureQuery(ctx, out var modeOverride, out var toolsetsOverride, out var error))
+        {
+            await ctx.WriteJsonAsync(
+                Json.Serialize(new { error = "invalid_params", message = error }),
+                400, "Bad Request").ConfigureAwait(false);
+            return true;
+        }
+
         var session = CreateSession();
+        lock (sessionLock)
+        {
+            session.ModeOverride = modeOverride;
+            session.InitialToolsetsOverride = toolsetsOverride is null ? null : new HashSet<string>(toolsetsOverride, StringComparer.Ordinal);
+            session.ActiveToolsetsOverride = toolsetsOverride is null ? null : new HashSet<string>(toolsetsOverride, StringComparer.Ordinal);
+        }
 
         // The 2024-11-05 transport has no per-request response channel: every
         // response is correlated by session over the stream opened here.
@@ -820,7 +943,12 @@ public sealed class McpServer : IDisposable
 
         var p = request["params"] as JObject;
         if (method == "tools/call" && StringField(p, "name") is { } tool)
-            suffix += $" tool={tool}";
+        {
+            if (tool == InvokeToolName && p?["arguments"] is JObject invArgs && StringField(invArgs, "name") is { } target)
+                suffix += $" tool={tool}->{target}";
+            else
+                suffix += $" tool={tool}";
+        }
 
         return method + suffix;
     }
@@ -841,9 +969,21 @@ public sealed class McpServer : IDisposable
                 var requested = p?["protocolVersion"]?.Value<string>();
                 var negotiated = Negotiate(requested);
 
-                // A session is created lazily here and written back through the
-                // reference so the caller's session survives the dispatch.
-                session ??= sessionRef.Value = CreateSession();
+                if (session is null)
+                {
+                    if (!TryParseExposureQuery(ctx, out var modeOverride, out var toolsetsOverride, out var error))
+                        return isNotification ? null : Json.Error(id, -32602, error!);
+
+                    // A session is created lazily here and written back through the
+                    // reference so the caller's session survives the dispatch.
+                    session = sessionRef.Value = CreateSession();
+                    lock (sessionLock)
+                    {
+                        session.ModeOverride = modeOverride;
+                        session.InitialToolsetsOverride = toolsetsOverride is null ? null : new HashSet<string>(toolsetsOverride, StringComparer.Ordinal);
+                        session.ActiveToolsetsOverride = toolsetsOverride is null ? null : new HashSet<string>(toolsetsOverride, StringComparer.Ordinal);
+                    }
+                }
 
                 // Explicit session negotiation (2025-06-18): the client picks a revision
                 // and, for the streamable transport, receives it in the response header.
@@ -852,12 +992,14 @@ public sealed class McpServer : IDisposable
                     && ctx.Path.TrimEnd('/') == "/sse";
                 if (clientSupportsLegacySseOnly) negotiated = "2024-11-05";
 
+                var initHash = ComputeSessionCatalog(session).Hash;
                 session.ProtocolVersion = negotiated;
                 session.LastSeen = DateTime.UtcNow;
                 lock (sessionLock)
                 {
                     session.Initialized = false;
-                    session.ListedCatalogRevision = registry.CatalogRevision;
+                    session.ListedCatalogHash = initHash;
+                    session.LastEmittedCatalogHash = initHash;
                 }
 
                 var result = new JObject
@@ -884,12 +1026,16 @@ public sealed class McpServer : IDisposable
             case "notifications/initialized":
                 if (session is not null)
                 {
-                    var revision = registry.CatalogRevision;
+                    var currentHash = ComputeSessionCatalog(session).Hash;
                     lock (sessionLock)
                     {
                         session.Initialized = true;
                         session.LastSeen = DateTime.UtcNow;
-                        if (session.ListedCatalogRevision != revision) QueueToolsChangedLocked(session);
+                        if (!string.Equals(session.ListedCatalogHash, currentHash, StringComparison.Ordinal))
+                        {
+                            session.LastEmittedCatalogHash = currentHash;
+                            QueueToolsChangedLocked(session);
+                        }
                     }
                 }
                 return null;
@@ -904,8 +1050,8 @@ public sealed class McpServer : IDisposable
 
             case "tools/list":
             {
-                var snapshot = registry.VisibleSnapshot();
-                var all = snapshot.Tools;
+                var catalog = ComputeSessionCatalog(session);
+                var all = catalog.Tools;
                 var start = 0;
                 if (p is not null && p.TryGetValue("cursor", out var cursorTok) && cursorTok.Type != JTokenType.Null)
                 {
@@ -922,20 +1068,26 @@ public sealed class McpServer : IDisposable
                 var page = all.Skip(start).Take(pageSize).ToList();
                 var result = new JObject
                 {
-                    ["tools"] = new JArray(page.Select(t => t.ToJson())),
+                    ["tools"] = new JArray(page.Select(t => (JObject)t.DeepClone())),
                 };
 
                 var next = start + page.Count;
                 if (next < all.Length) result["nextCursor"] = next.ToString();
 
                 if (session is not null && start == 0)
-                    lock (sessionLock) session.ListedCatalogRevision = snapshot.Revision;
+                {
+                    lock (sessionLock)
+                    {
+                        session.ListedCatalogHash = catalog.Hash;
+                        session.LastEmittedCatalogHash = catalog.Hash;
+                    }
+                }
 
                 return isNotification ? null : Json.Result(id!, result);
             }
 
             case "tools/call":
-                return isNotification ? null : Json.Result(id!, await CallToolAsync(p).ConfigureAwait(false));
+                return isNotification ? null : Json.Result(id!, await CallToolAsync(p, session).ConfigureAwait(false));
 
             case "resources/list":
                 return isNotification ? null : Json.Result(id!, new JObject { ["resources"] = new JArray() });
@@ -970,12 +1122,43 @@ public sealed class McpServer : IDisposable
         return SupportedProtocolVersions.Contains(requested) ? requested : SupportedProtocolVersions[0];
     }
 
-    private async Task<JObject> CallToolAsync(JObject? p)
+    private static bool IsMetaTool(string name) =>
+        name is SearchToolsName or InvokeToolName or ManageToolsetsName;
+
+    private async Task<JObject> CallToolAsync(JObject? p, Session? session)
     {
         var name = StringField(p, "name");
         if (string.IsNullOrEmpty(name))
             return Json.ToolError("Missing required parameter: name");
 
+        if (p?["arguments"] is { Type: not JTokenType.Null } argTok && argTok is not JObject)
+            return Json.ToolError("arguments must be an object");
+
+        var args = p?["arguments"] as JObject ?? new JObject();
+
+        try
+        {
+            return name switch
+            {
+                SearchToolsName => Json.JsonResult(HandleSearchTools(args, session)),
+                InvokeToolName => await HandleInvokeToolAsync(args).ConfigureAwait(false),
+                ManageToolsetsName => Json.JsonResult(HandleManageToolsets(args, session)),
+                _ => await CallRegisteredToolAsync(name, args).ConfigureAwait(false),
+            };
+        }
+        catch (ToolException ex)
+        {
+            return Json.ToolError(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            log($"tool {name} threw: {ex.GetType().Name}: {ex}");
+            return Json.ToolError($"Tool '{name}' failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private async Task<JObject> CallRegisteredToolAsync(string name, JObject args)
+    {
         var tool = registry.Find(name);
         if (tool is null)
             return Json.ToolError($"Unknown tool: {name}");
@@ -986,8 +1169,6 @@ public sealed class McpServer : IDisposable
                 $"Tool '{name}' changes game state and is disabled. " +
                 "Enable 'Allow mutating tools' in the DalamudMCP plugin settings (or set AllowMutatingTools=true in the plugin config) to permit it.");
         }
-
-        var args = p?["arguments"] as JObject ?? new JObject();
 
         try
         {
@@ -1013,6 +1194,515 @@ public sealed class McpServer : IDisposable
             log($"tool {name} threw: {ex.GetType().Name}: {ex}");
             return Json.ToolError($"Tool '{name}' failed: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    // --------------------------------------------------- tool exposure & meta
+
+    private sealed record SessionCatalog(string Mode, string[] ActiveToolsets, JObject[] Tools, string Hash);
+
+    private string NormalizeDefaultMode() =>
+        ToolExposure.NormalizeMode(DefaultExposureMode()) ?? ToolExposure.Full;
+
+    private string[] NormalizeDefaultToolsets()
+    {
+        var raw = DefaultToolsets();
+        if (raw is null) return Array.Empty<string>();
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in raw)
+        {
+            if (Toolsets.NormalizeId(item) is { } id && id != Toolsets.Core)
+                set.Add(id);
+        }
+        return set.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+    }
+
+    private string ComputeDefaultExposureKey() =>
+        NormalizeDefaultMode() + "|" + string.Join(",", NormalizeDefaultToolsets());
+
+    private bool TryParseExposureQuery(
+        HttpContext ctx,
+        out string? modeOverride,
+        out HashSet<string>? toolsetsOverride,
+        out string? error)
+    {
+        modeOverride = null;
+        toolsetsOverride = null;
+        error = null;
+
+        var modeRaw = ctx.QueryParam("mode");
+        if (modeRaw is not null)
+        {
+            if (string.IsNullOrWhiteSpace(modeRaw) || ToolExposure.NormalizeMode(modeRaw) is not { } parsedMode)
+            {
+                error = $"Invalid mode parameter '{modeRaw}'. Expected one of: compact, toolsets, full";
+                return false;
+            }
+            modeOverride = parsedMode;
+        }
+
+        var toolsetsRaw = ctx.QueryParam("toolsets");
+        if (toolsetsRaw is not null)
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            var tokens = toolsetsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var token in tokens)
+            {
+                var lower = token.ToLowerInvariant();
+                if (lower == "none") continue;
+                if (lower == "all")
+                {
+                    foreach (var info in Toolsets.Optional) set.Add(info.Id);
+                    continue;
+                }
+                if (Toolsets.NormalizeId(token) is not { } normalized)
+                {
+                    var valid = string.Join(", ", Toolsets.All.Select(t => t.Id)) + ", all, none";
+                    error = $"Unknown toolset '{token}'. Valid toolsets: {valid}";
+                    return false;
+                }
+                if (normalized != Toolsets.Core) set.Add(normalized);
+            }
+
+            toolsetsOverride = set;
+            if (modeOverride is null && NormalizeDefaultMode() == ToolExposure.Full)
+                modeOverride = ToolExposure.Toolsets;
+        }
+
+        return true;
+    }
+
+    private (string Mode, HashSet<string> Active) ResolveSessionExposure(Session? session)
+    {
+        var defaultMode = NormalizeDefaultMode();
+        var defaultToolsets = NormalizeDefaultToolsets();
+        if (session is null)
+            return (defaultMode, new HashSet<string>(defaultToolsets, StringComparer.Ordinal));
+
+        lock (sessionLock)
+        {
+            var mode = session.ModeOverride ?? defaultMode;
+            var active = session.ActiveToolsetsOverride is not null
+                ? new HashSet<string>(session.ActiveToolsetsOverride, StringComparer.Ordinal)
+                : new HashSet<string>(defaultToolsets, StringComparer.Ordinal);
+            return (mode, active);
+        }
+    }
+
+    private SessionCatalog ComputeSessionCatalog(Session? session)
+    {
+        var snapshot = registry.VisibleSnapshot();
+        var allowMutating = registry.AllowMutating();
+        var (mode, active) = ResolveSessionExposure(session);
+        return BuildCatalog(snapshot.Tools, allowMutating, mode, active);
+    }
+
+    private static SessionCatalog BuildCatalog(McpTool[] visible, bool allowMutating, string mode, HashSet<string> active)
+    {
+        var list = new List<JObject>(mode == ToolExposure.Full ? visible.Length : 24);
+        if (mode == ToolExposure.Full)
+        {
+            foreach (var tool in visible) list.Add(tool.ToJson());
+        }
+        else
+        {
+            foreach (var tool in visible)
+            {
+                if (tool.Toolset == Toolsets.Core || active.Contains(tool.Toolset))
+                    list.Add(tool.ToJson());
+            }
+            list.Add(BuildSearchToolsDef());
+            if (mode == ToolExposure.Compact) list.Add(BuildInvokeToolDef(allowMutating));
+            list.Add(BuildManageToolsetsDef());
+        }
+
+        var json = new JArray(list).ToString(Newtonsoft.Json.Formatting.None);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
+        return new SessionCatalog(mode, active.OrderBy(x => x, StringComparer.Ordinal).ToArray(), list.ToArray(), hash);
+    }
+
+    private static string GetCatalogItemToolset(JObject item, McpTool[] visible)
+    {
+        var name = item.Value<string>("name");
+        if (name is not null && IsMetaTool(name)) return "meta";
+        return visible.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.Ordinal))?.Toolset ?? Toolsets.Core;
+    }
+
+    private static JObject BuildSearchToolsDef() => new()
+    {
+        ["name"] = SearchToolsName,
+        ["title"] = "Search tools",
+        ["description"] = "Search all currently permitted tools by keyword, toolset, or exact names. Returns schemas automatically for exact names or <=5 matches.",
+        ["inputSchema"] = Json.Schema(
+            ("query", "string", "Keywords matched against names, descriptions, toolsets, and parameter names (max 256 chars).", false),
+            ("toolset", "string", "Exact toolset id to filter by.", false),
+            ("names", "array of string", "Exact tool names to inspect with schemas (1-10).", false),
+            ("includeSchema", "boolean", "Include inputSchema (default: true for names or <=5 matches; max 10).", false),
+            ("limit", "integer", "Max results, 1-50 (default 15).", false)),
+        ["annotations"] = new JObject
+        {
+            ["readOnlyHint"] = true,
+            ["destructiveHint"] = false,
+        },
+    };
+
+    private static JObject BuildInvokeToolDef(bool allowMutating) => new()
+    {
+        ["name"] = InvokeToolName,
+        ["title"] = "Invoke tool",
+        ["description"] = "Invoke any permitted tool by exact name (including tools omitted from compact tools/list). Enforces the same AllowMutatingTools gate.",
+        ["inputSchema"] = Json.Schema(
+            ("name", "string", "Exact target tool name.", true),
+            ("arguments", "object", "Arguments matching the target tool's inputSchema.", false)),
+        ["annotations"] = new JObject
+        {
+            ["readOnlyHint"] = !allowMutating,
+            ["destructiveHint"] = allowMutating,
+        },
+    };
+
+    private static JObject BuildManageToolsetsDef() => new()
+    {
+        ["name"] = ManageToolsetsName,
+        ["title"] = "Manage toolsets",
+        ["description"] = "List, enable, disable, or reset optional toolsets for this session. Updates tools/list via notifications/tools/list_changed in compact/toolsets modes.",
+        ["inputSchema"] = Json.SchemaWithEnum(
+            "action",
+            new[] { "list", "enable", "disable", "reset" },
+            "Operation.",
+            true,
+            ("toolsets", "array of string", "Toolset ids for enable/disable (supports \"all\").", false)),
+        ["annotations"] = new JObject
+        {
+            ["readOnlyHint"] = true,
+            ["destructiveHint"] = false,
+        },
+    };
+
+    private JObject HandleSearchTools(JObject args, Session? session)
+    {
+        string? query = null;
+        if (args.TryGetValue("query", out var queryTok) && queryTok.Type != JTokenType.Null)
+        {
+            if (queryTok.Type != JTokenType.String) throw new ToolException("query must be a string");
+            query = queryTok.Value<string>()!.Trim();
+            if (query.Length > 256) throw new ToolException("query must be at most 256 characters");
+        }
+
+        string? toolsetFilter = null;
+        if (args.TryGetValue("toolset", out var tsTok) && tsTok.Type != JTokenType.Null)
+        {
+            if (tsTok.Type != JTokenType.String) throw new ToolException("toolset must be a string");
+            toolsetFilter = Toolsets.NormalizeId(tsTok.Value<string>())
+                ?? throw new ToolException($"Unknown toolset '{tsTok.Value<string>()}'. Valid toolsets: {string.Join(", ", Toolsets.All.Select(t => t.Id))}");
+        }
+
+        List<string>? namesFilter = null;
+        if (args.TryGetValue("names", out var namesTok) && namesTok.Type != JTokenType.Null)
+        {
+            if (namesTok is not JArray arr || arr.Count is < 1 or > 10)
+                throw new ToolException("names must be an array of 1-10 non-empty strings");
+            namesFilter = new List<string>(arr.Count);
+            foreach (var item in arr)
+            {
+                if (item.Type != JTokenType.String || string.IsNullOrWhiteSpace(item.Value<string>()))
+                    throw new ToolException("names must contain only non-empty strings");
+                namesFilter.Add(item.Value<string>()!.Trim());
+            }
+        }
+
+        bool? includeSchema = null;
+        if (args.TryGetValue("includeSchema", out var schemaTok) && schemaTok.Type != JTokenType.Null)
+        {
+            if (schemaTok.Type != JTokenType.Boolean) throw new ToolException("includeSchema must be a boolean");
+            includeSchema = schemaTok.Value<bool>();
+        }
+
+        var limit = DefaultSearchLimit;
+        if (args.TryGetValue("limit", out var limitTok) && limitTok.Type != JTokenType.Null)
+        {
+            if (limitTok.Type != JTokenType.Integer) throw new ToolException("limit must be an integer");
+            limit = limitTok.Value<int>();
+            if (limit is < 1 or > MaxSearchLimit) throw new ToolException($"limit must be between 1 and {MaxSearchLimit}");
+        }
+
+        var snapshot = registry.VisibleSnapshot();
+        var allowMutating = registry.AllowMutating();
+        var (mode, active) = ResolveSessionExposure(session);
+
+        IEnumerable<McpTool> candidates = snapshot.Tools;
+        if (toolsetFilter is not null)
+            candidates = candidates.Where(t => t.Toolset == toolsetFilter);
+
+        if (namesFilter is not null)
+        {
+            var namesSet = new HashSet<string>(namesFilter, StringComparer.Ordinal);
+            candidates = candidates.Where(t => namesSet.Contains(t.Name));
+        }
+
+        var queryLower = query?.ToLowerInvariant() ?? string.Empty;
+        var tokens = string.IsNullOrEmpty(queryLower)
+            ? Array.Empty<string>()
+            : queryLower.Split(new[] { ' ', '\t', '\r', '\n', '_', '-' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        List<McpTool> ordered;
+        if (tokens.Length > 0)
+        {
+            var scored = new List<(McpTool Tool, int Score)>();
+            foreach (var tool in candidates)
+            {
+                var score = ScoreTool(tool, queryLower, tokens);
+                if (score > 0) scored.Add((tool, score));
+            }
+            ordered = scored
+                .OrderByDescending(x => x.Score)
+                .ThenBy(x => x.Tool.Name, StringComparer.Ordinal)
+                .Select(x => x.Tool)
+                .ToList();
+        }
+        else if (namesFilter is not null)
+        {
+            var order = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < namesFilter.Count; i++) order.TryAdd(namesFilter[i], i);
+            ordered = candidates
+                .OrderBy(t => order.GetValueOrDefault(t.Name, int.MaxValue))
+                .ThenBy(t => t.Name, StringComparer.Ordinal)
+                .ToList();
+        }
+        else
+        {
+            ordered = candidates
+                .OrderBy(t => t.Toolset, StringComparer.Ordinal)
+                .ThenBy(t => t.Name, StringComparer.Ordinal)
+                .ToList();
+        }
+
+        var matched = ordered.Count;
+        var page = ordered.Take(limit).ToList();
+        var wantSchema = includeSchema ?? (namesFilter is not null || matched <= 5);
+        var schemasIncluded = 0;
+
+        var toolEntries = new JArray();
+        foreach (var tool in page)
+        {
+            var entry = new JObject
+            {
+                ["name"] = tool.Name,
+                ["title"] = tool.Title,
+                ["description"] = tool.Description,
+                ["toolset"] = tool.Toolset,
+                ["mutating"] = tool.Mutating,
+            };
+            if (wantSchema && schemasIncluded < MaxSearchSchemas)
+            {
+                entry["inputSchema"] = tool.InputSchema.DeepClone();
+                schemasIncluded++;
+            }
+            toolEntries.Add(entry);
+        }
+
+        var result = new JObject
+        {
+            ["mode"] = mode,
+            ["mutatingToolsEnabled"] = allowMutating,
+            ["activeToolsets"] = new JArray(active.OrderBy(x => x, StringComparer.Ordinal)),
+            ["totalAvailable"] = snapshot.Tools.Length,
+            ["matched"] = matched,
+            ["schemasIncluded"] = schemasIncluded,
+            ["tools"] = toolEntries,
+        };
+
+        if (tokens.Length == 0 && toolsetFilter is null && namesFilter is null)
+            result["toolsets"] = BuildToolsetDirectory(snapshot.Tools, active, mode);
+
+        return result;
+    }
+
+    private static int ScoreTool(McpTool tool, string queryLower, string[] tokens)
+    {
+        var name = tool.Name.ToLowerInvariant();
+        var title = tool.Title.ToLowerInvariant();
+        var desc = tool.Description.ToLowerInvariant();
+        var toolset = tool.Toolset.ToLowerInvariant();
+        var paramNames = tool.InputSchema["properties"] is JObject props
+            ? string.Join(' ', props.Properties().Select(p => p.Name.ToLowerInvariant()))
+            : string.Empty;
+
+        var score = 0;
+        foreach (var token in tokens)
+        {
+            var tokenScore = 0;
+            if (name == token) tokenScore += 80;
+            else if (name.Contains(token, StringComparison.Ordinal)) tokenScore += 40;
+            if (toolset == token) tokenScore += 35;
+            else if (toolset.Contains(token, StringComparison.Ordinal)) tokenScore += 25;
+            if (title.Contains(token, StringComparison.Ordinal)) tokenScore += 20;
+            if (paramNames.Contains(token, StringComparison.Ordinal)) tokenScore += 15;
+            if (desc.Contains(token, StringComparison.Ordinal)) tokenScore += 10;
+            if (tokenScore == 0) return 0;
+            score += tokenScore;
+        }
+
+        if (name == queryLower) score += 1000;
+        else if (name.StartsWith(queryLower, StringComparison.Ordinal)) score += 400;
+        else if (name.Contains(queryLower, StringComparison.Ordinal)) score += 200;
+        if (toolset == queryLower) score += 150;
+
+        return score;
+    }
+
+    private async Task<JObject> HandleInvokeToolAsync(JObject args)
+    {
+        var name = StringField(args, "name");
+        if (string.IsNullOrEmpty(name))
+            return Json.ToolError("Missing required parameter: name");
+
+        if (IsMetaTool(name))
+            return Json.ToolError($"Meta-tool '{name}' cannot be invoked via {InvokeToolName}");
+
+        if (args.TryGetValue("arguments", out var argTok) && argTok.Type != JTokenType.Null && argTok is not JObject)
+            return Json.ToolError("arguments must be an object");
+
+        var targetArgs = args["arguments"] as JObject ?? new JObject();
+        return await CallRegisteredToolAsync(name, targetArgs).ConfigureAwait(false);
+    }
+
+    private JObject HandleManageToolsets(JObject args, Session? session)
+    {
+        var action = StringField(args, "action")?.Trim().ToLowerInvariant();
+        if (action is not ("list" or "enable" or "disable" or "reset"))
+            throw new ToolException("action must be one of: list, enable, disable, reset");
+
+        var snapshot = registry.VisibleSnapshot();
+        var allowMutating = registry.AllowMutating();
+        var defaultMode = NormalizeDefaultMode();
+        var defaultToolsets = NormalizeDefaultToolsets();
+
+        if (action == "list")
+        {
+            var (mode, active) = ResolveSessionExposure(session);
+            var catalog = BuildCatalog(snapshot.Tools, allowMutating, mode, active);
+            return new JObject
+            {
+                ["mode"] = mode,
+                ["activeToolsets"] = new JArray(catalog.ActiveToolsets),
+                ["exposedTools"] = catalog.Tools.Length,
+                ["toolsets"] = BuildToolsetDirectory(snapshot.Tools, active, mode),
+            };
+        }
+
+        if (session is null)
+            throw new ToolException("manage_toolsets requires an active MCP session");
+
+        var requestedIds = ParseRequestedToolsets(args, action);
+
+        SessionCatalog before;
+        SessionCatalog after;
+        HashSet<string> afterActive;
+        lock (sessionLock)
+        {
+            var mode = session.ModeOverride ?? defaultMode;
+            if (mode == ToolExposure.Full)
+                throw new ToolException("manage_toolsets enable/disable/reset requires compact or toolsets mode");
+
+            var beforeActive = session.ActiveToolsetsOverride is not null
+                ? new HashSet<string>(session.ActiveToolsetsOverride, StringComparer.Ordinal)
+                : new HashSet<string>(defaultToolsets, StringComparer.Ordinal);
+            before = BuildCatalog(snapshot.Tools, allowMutating, mode, beforeActive);
+
+            if (action == "reset")
+            {
+                session.ActiveToolsetsOverride = session.InitialToolsetsOverride is not null
+                    ? new HashSet<string>(session.InitialToolsetsOverride, StringComparer.Ordinal)
+                    : null;
+            }
+            else
+            {
+                session.ActiveToolsetsOverride ??= new HashSet<string>(defaultToolsets, StringComparer.Ordinal);
+                if (action == "enable")
+                {
+                    foreach (var id in requestedIds)
+                        if (id != Toolsets.Core) session.ActiveToolsetsOverride.Add(id);
+                }
+                else
+                {
+                    foreach (var id in requestedIds)
+                        session.ActiveToolsetsOverride.Remove(id);
+                }
+            }
+
+            afterActive = session.ActiveToolsetsOverride is not null
+                ? new HashSet<string>(session.ActiveToolsetsOverride, StringComparer.Ordinal)
+                : new HashSet<string>(defaultToolsets, StringComparer.Ordinal);
+            after = BuildCatalog(snapshot.Tools, allowMutating, mode, afterActive);
+
+            if (!string.Equals(before.Hash, after.Hash, StringComparison.Ordinal) &&
+                notificationsEnabled && session.Initialized)
+            {
+                session.LastEmittedCatalogHash = after.Hash;
+                QueueToolsChangedLocked(session);
+            }
+        }
+
+        var beforeNames = before.Tools.Select(t => t.Value<string>("name")!).ToHashSet(StringComparer.Ordinal);
+        var afterNames = after.Tools.Select(t => t.Value<string>("name")!).ToHashSet(StringComparer.Ordinal);
+        var added = afterNames.Except(beforeNames, StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var removed = beforeNames.Except(afterNames, StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+        return new JObject
+        {
+            ["mode"] = after.Mode,
+            ["activeToolsets"] = new JArray(after.ActiveToolsets),
+            ["exposedTools"] = after.Tools.Length,
+            ["changed"] = !string.Equals(before.Hash, after.Hash, StringComparison.Ordinal),
+            ["added"] = new JArray(added),
+            ["removed"] = new JArray(removed),
+            ["toolsets"] = BuildToolsetDirectory(snapshot.Tools, afterActive, after.Mode),
+        };
+    }
+
+    private static List<string> ParseRequestedToolsets(JObject args, string action)
+    {
+        if (action == "reset") return new List<string>();
+        if (args["toolsets"] is not JArray arr || arr.Count == 0)
+            throw new ToolException($"toolsets must be a non-empty array of toolset ids for '{action}'");
+
+        var result = new List<string>();
+        foreach (var item in arr)
+        {
+            if (item.Type != JTokenType.String || string.IsNullOrWhiteSpace(item.Value<string>()))
+                throw new ToolException("toolsets must contain only non-empty strings");
+            var raw = item.Value<string>()!.Trim();
+            if (string.Equals(raw, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var info in Toolsets.Optional) result.Add(info.Id);
+                continue;
+            }
+            var normalized = Toolsets.NormalizeId(raw)
+                ?? throw new ToolException($"Unknown toolset '{raw}'. Valid toolsets: {string.Join(", ", Toolsets.All.Select(t => t.Id))}, all");
+            if (action == "disable" && normalized == Toolsets.Core)
+                throw new ToolException("the core toolset cannot be disabled");
+            result.Add(normalized);
+        }
+        return result;
+    }
+
+    private static JArray BuildToolsetDirectory(McpTool[] visible, HashSet<string> active, string mode)
+    {
+        var counts = visible.GroupBy(t => t.Toolset, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var arr = new JArray();
+        foreach (var info in Toolsets.All)
+        {
+            var enabled = mode == ToolExposure.Full || info.Id == Toolsets.Core || active.Contains(info.Id);
+            arr.Add(new JObject
+            {
+                ["id"] = info.Id,
+                ["description"] = info.Description,
+                ["availableTools"] = counts.GetValueOrDefault(info.Id, 0),
+                ["enabled"] = enabled,
+            });
+        }
+        return arr;
     }
 
     // ------------------------------------------------------------- sessions
