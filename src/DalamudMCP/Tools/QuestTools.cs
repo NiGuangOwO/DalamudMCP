@@ -26,23 +26,21 @@ internal static unsafe class QuestTools
     public static void Register(ToolRegistry registry, GameServices svc)
     {
         registry.Add(
-            "get_quest_status",
-            "Get quest status",
-            "Check accepted/completed state and sequence step for a quest by ID or partial name (searches all client languages).",
-            Json.Schema(
-                ("questId", "integer", "Quest row id (alternative to query)", false),
-                ("query", "string", "Quest name, or part of it (alternative to questId)", false),
-                ("maxResults", "integer", "How many name matches to report, 1-20 (default 8)", false)),
-            args => Status(svc, args));
-
-        registry.Add(
-            "get_available_quests",
-            "Get available quests",
-            "List currently offered (unaccepted) quests with map marker position, level, and objective ID.",
-            Json.Schema(
-                ("nameContains", "string", "Only report quests whose name contains this text", false),
-                ("maxResults", "integer", "How many quests to report, 1-20 (default 8)", false)),
-            args => Available(svc, args));
+            "get_quests",
+            "Read quest status, available quests, or tribal reputation",
+            "Check quest accepted/completed state and step (status), list offered quests (available), or read tribal reputation/allowance (tribal).",
+            Json.SchemaWithEnum("action", new[] { "status", "available", "tribal" }, "Quest query.", true,
+                ("questId", "integer", "Quest row id (status).", false),
+                ("query", "string", "Partial quest name (status).", false),
+                ("nameContains", "string", "Quest name substring (available).", false),
+                ("maxResults", "integer", "Max matches 1-20 (default 8).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "status" => Status(svc, args),
+                "available" => Available(svc, args),
+                "tribal" => TribalQuestTools.Read(svc),
+                _ => throw new ToolException("action must be one of: status, available, tribal"),
+            });
     }
 
     // ---------------------------------------------------------------- quest status

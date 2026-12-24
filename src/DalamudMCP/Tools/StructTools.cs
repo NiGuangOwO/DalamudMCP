@@ -108,13 +108,6 @@ internal static class StructTools
     public static void Register(ToolRegistry registry, GameServices svc)
     {
         registry.Add(
-            "get_job_gauge",
-            "Get job gauge",
-            "Read the current job gauge (ClassJobId and struct fields/bits) directly from JobGaugeManager.",
-            Json.Schema(),
-            _ => JobGauge());
-
-        registry.Add(
             "get_active_statuses",
             "Get active statuses",
             "Read a character's 60-slot StatusManager directly (status entries plus native header fields) with Status sheet names.",

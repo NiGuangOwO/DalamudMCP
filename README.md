@@ -150,7 +150,7 @@ The bundled [`dalamud-development` skill](.agents/skills/dalamud-development/SKI
 | Cannot connect | Confirm the game/plugin is running, check `/dalamudmcp status`, and match port/token. |
 | Missing tools | Check `AllowMutatingTools`, follow all `tools/list.nextCursor` pages, and refresh the client catalog. |
 | Update not visible | GitHub index cache can lag a few minutes; refresh the Plugin Installer. |
-| Old build still running | Compare file/loaded MVIDs with `get_dev_plugin_state`; use `wait_for_dev_plugin` when auto-reload is on. |
+| Old build still running | Compare file/loaded MVIDs with `dev_plugin_query(action=state)`; use `dev_plugin_query(action=wait)` when auto-reload is on. |
 
 ## Development
 

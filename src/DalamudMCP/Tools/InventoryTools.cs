@@ -19,19 +19,19 @@ internal static class InventoryTools
     {
         registry.Add(
             "get_inventory",
-            "Get inventory",
-            "Items in the four player inventory bags (saddlebag and retainer bags are not included). " +
-            "Each entry: itemId, name, quantity, isHq, slot.",
-            Json.Schema(),
-            _ => Inventory(svc));
-
-        registry.Add(
-            "get_equipment",
-            "Get equipment",
-            "Currently equipped gear with item level, condition/perfection, spiritbond, glamour id and " +
-            "materia count.",
-            Json.Schema(),
-            _ => Equipment(svc));
+            "Get inventory bags or equipped gear",
+            "Items in the four player inventory bags (section=bags, default) or currently equipped gear (section=equipment).",
+            Json.SchemaWithEnum("section", new[] { "bags", "equipment" }, "Inventory section (default bags).", false),
+            args =>
+            {
+                var section = args["section"] is null ? "bags" : args.Value<string>("section");
+                return section switch
+                {
+                    "bags" => Inventory(svc),
+                    "equipment" => Equipment(svc),
+                    _ => throw new ToolException("section must be one of: bags, equipment"),
+                };
+            });
     }
 
     private static JObject Inventory(GameServices svc)

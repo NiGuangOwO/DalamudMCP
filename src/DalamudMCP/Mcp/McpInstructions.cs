@@ -14,17 +14,17 @@ internal static class McpInstructions
         "(fresh captures use Windows Graphics Capture in a separate process and require a restored window). " +
         "Operate native addons only via verified callbacks, registered events, or typed adapters (dryRun first); " +
         "never substitute virtual keys, window messages, coordinate clicks, or desktop automation. " +
-        "input playback and imgui_* target Dear ImGui plugin UI only; guard targets with expectedWindow/expectedId. " +
+        "input playback and imgui_input/imgui_query/imgui_frame target Dear ImGui plugin UI only; guard targets with expectedWindow/expectedId. " +
         "Use slash_command for commands; send_chat rejects leading '/'.\n" +
         "Plugin Discovery & Lifecycle: Inspect target plugins via list_plugin_commands, open_plugin_ui, and runtime help/UI " +
-        "instead of reading target-plugin source. For repo plugins, check list_plugin_repositories/list_available_plugins and " +
-        "poll operationId via get_plugin_operation to terminal state. For local dev plugins, use list_dev_plugins and " +
-        "get_dev_plugin_state by exact DLL path. When autoReload=true, use read-only wait_for_dev_plugin (require buildVerified=true " +
-        "and matching buildMvid) instead of load_dev_plugin. In load_dev_plugin, omitted autoReload preserves existing settings. " +
-        "If a same-name online plugin is enabled, call disable_repository_plugin with exact internalName/expectedVersion, poll to " +
-        "terminal success with stateVerified=true, and confirm it unloaded before load_dev_plugin. Reconnect and check /health.buildMvid after MCP reload.\n" +
+        "instead of reading target-plugin source. For repo plugins, check plugin_installer_query(action=repositories|available) and " +
+        "poll operationId via plugin_installer_query(action=operation) to terminal state. For local dev plugins, use dev_plugin_query(action=list) and " +
+        "dev_plugin_query(action=state) by exact DLL path. When autoReload=true, use read-only dev_plugin_query(action=wait) (require buildVerified=true " +
+        "and matching buildMvid) instead of dev_plugin_control(action=load). In dev_plugin_control(action=load), omitted autoReload preserves existing settings. " +
+        "If a same-name online plugin is enabled, call plugin_installer_manage(action=disable) with exact internalName/expectedVersion, poll to " +
+        "terminal success with stateVerified=true, and confirm it unloaded before dev_plugin_control(action=load). Reconnect and check /health.buildMvid after MCP reload.\n" +
         "Logs, State & Exploration: get_dalamud_log reads runtime logs; get_chat_log reads game chat. " +
-        "Use move_and_wait, interact_with_npc, click_addon_button_and_wait, and combat_recording_wait for guarded workflows; " +
+        "Use move_and_wait, interact_with_npc, click_addon_button_and_wait, and combat_recording_query(action=wait) for guarded workflows; " +
         "check read_addon_model/list_addon_actions/invoke_addon_action for supported addon models. " +
         "Check coverage/completeness fields on item holdings, party, map, tether, and combat/network captures. " +
         "Independent runtime tools (service_list, object_access, ffcs_index/call, mem_read/write/scan, observe/evidence) " +

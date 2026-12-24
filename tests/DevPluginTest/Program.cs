@@ -56,12 +56,11 @@ Check(profileEntry.GetProperty("WorkingPluginId", all)?.PropertyType == typeof(G
 
 var registry = new ToolRegistry();
 DevPluginTools.Register(registry, new GameServices());
-Check(registry.Visible().Select(t => t.Name).Order().SequenceEqual(new[] { "get_dev_plugin_state", "list_dev_plugins", "wait_for_dev_plugin" }),
-    "state and wait remain available when mutation gate is closed; loader stays hidden");
-Check(registry.Find("wait_for_dev_plugin")!.ToJson()["annotations"]!.Value<bool>("readOnlyHint"), "wait advertises readOnlyHint");
-await Reject(() => registry.Find("get_dev_plugin_state")!.AsyncHandler is null
-    ? Task.FromResult(registry.Find("get_dev_plugin_state")!.Handler!(new JObject { ["filePath"] = "relative.dll" }))
-    : Task.CompletedTask, "relative DLL paths are refused");
+Check(registry.Visible().Select(t => t.Name).Order().SequenceEqual(new[] { "dev_plugin_query" }),
+    "read-only query tool remains available when mutation gate is closed; control stays hidden");
+Check(registry.Find("dev_plugin_query")!.ToJson()["annotations"]!.Value<bool>("readOnlyHint"), "dev_plugin_query advertises readOnlyHint");
+await Reject(() => registry.Find("dev_plugin_query")!.AsyncHandler!(new JObject { ["action"] = "state", ["filePath"] = "relative.dll" }),
+    "relative DLL paths are refused");
 foreach (var token in new JToken[] { 999, 30001, "15000", 1000.5 })
     await Reject(() => Task.FromResult(DevPluginBuildWaiter.WaitMs(new JObject { ["buildWaitMs"] = token })), "invalid wait bound/type " + token);
 

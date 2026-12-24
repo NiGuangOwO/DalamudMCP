@@ -14,12 +14,12 @@ Always read layouts from the developer's installed Dalamud and FFXIVClientStruct
 
 - HQ item IDs carry quality encoding: use `BaseItemId` for Excel lookups, keep encoded IDs where the API expects them.
 - `StatusManager` active slots may be sparse: iterate full declared capacity and skip empty IDs.
-- Single-text `scan_signature` returns SDK E8/E9 resolved targets (`addressKind=sdkResolvedText`). Other scans return raw matches translated from any scanner copy to the live module. Distinguish `address` (live) from `searchAddress` (copy); `maxResults=0` caps at 4096.
+- Single-text `memory_inspect(action="scan_signature")` returns SDK E8/E9 resolved targets (`addressKind=sdkResolvedText`). Other scans return raw matches translated from any scanner copy to the live module. Distinguish `address` (live) from `searchAddress` (copy); `maxResults=0` caps at 4096.
 
 ## Recover from an access violation
 
 1. Stop the failing probe/call path immediately; save arguments, SDK version, DLL MVID, and crash log/dump.
 2. Analyze offline and reproduce the exact crashing branch in an isolated test.
 3. Fix and pass the regression test before retrying live.
-4. Verify the running build matches (`get_dev_plugin_state` + `wait_for_dev_plugin`, or `/health.buildMvid` after MCP reload), then run one bounded live check.
+4. Verify the running build matches (`dev_plugin_query(action="state")` + `dev_plugin_query(action="wait")`, or `/health.buildMvid` after MCP reload), then run one bounded live check.
 5. Before installing new hooks, verify the resolved executable address via the SDK, bound storage, filter scope, and remove hooks on disable/unload. Managed try/catch does not catch native access violations.

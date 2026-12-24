@@ -38,87 +38,61 @@ internal static class DataTools
     public static void Register(ToolRegistry registry, GameServices svc)
     {
         registry.Add(
-            "search_game_data",
-            "Search game data",
-            "Search an Excel game data sheet's text columns (e.g. Item, Action, Status, Quest, TerritoryType). Use get_game_data_sheet_info to inspect searchable columns.",
-            Json.Schema(
-                ("sheet", "string", "The sheet name, e.g. 'Item'", true),
-                ("query", "string", "Text to look for in the sheet's text columns", true),
-                ("exact", "boolean", "Require an exact (case-insensitive) match instead of a substring (default false)", false),
-                ("max", "integer", "Maximum rows to return (default 25, max 200)", false)),
-            args => SearchGameData(svc, args));
+            "game_data",
+            "Browse or search Excel game data",
+            "List Excel sheets (list_sheets), inspect sheet metadata (sheet_info), search text columns (search), or read one row by rowId (row).",
+            Json.SchemaWithEnum("action", new[] { "list_sheets", "sheet_info", "search", "row" }, "Data operation.", true,
+                ("sheet", "string", "Sheet name, e.g. 'Item' (sheet_info/search/row).", false),
+                ("query", "string", "Text query for search.", false),
+                ("exact", "boolean", "Exact case-insensitive match (default false).", false),
+                ("filter", "string", "Substring filter for list_sheets.", false),
+                ("max", "integer", "Max results (default 25 search / 200 list_sheets).", false),
+                ("rowId", "integer", "Row id for row.", false),
+                ("subrowId", "integer", "Optional subrow id for row.", false)),
+            args => args.Value<string>("action") switch
+            {
+                "list_sheets" => ListSheets(svc, args),
+                "sheet_info" => SheetInfo(svc, args),
+                "search" => SearchGameData(svc, args),
+                "row" => GetGameDataRow(svc, args),
+                _ => throw new ToolException("action must be one of: list_sheets, sheet_info, search, row"),
+            });
 
         registry.Add(
-            "get_game_data_row",
-            "Get game data row",
-            "Read one row from an Excel sheet by rowId (row references returned as {\"rowId\": n}).",
-            Json.Schema(
-                ("sheet", "string", "The sheet name, e.g. 'Item'", true),
-                ("rowId", "integer", "The row id", true),
-                ("subrowId", "integer", "Optional subrow id for subrow sheets (omit to return all subrows)", false)),
-            args => GetGameDataRow(svc, args));
-
-        registry.Add(
-            "list_game_data_sheets",
-            "List game data sheets",
-            "List available Excel sheet names, optionally filtered by substring.",
-            Json.Schema(
-                ("filter", "string", "Only return sheets whose name contains this text", false),
-                ("max", "integer", "Maximum names to return (default 200, max 2000)", false)),
-            args => ListSheets(svc, args));
-
-        registry.Add(
-            "get_game_data_sheet_info",
-            "Get game data sheet info",
-            "Return row count, column count, and searchable text columns for an Excel sheet.",
-            Json.Schema(
-                ("sheet", "string", "The sheet name, e.g. 'Item'", true)),
-            args => SheetInfo(svc, args));
-
-        registry.Add(
-            "get_item",
-            "Get item",
-            "Look up an item by ID or name (common fields: description, levels, rarity, category, stack size, vendor price).",
-            Json.Schema(
-                ("itemId", "integer", "Item id", false),
-                ("name", "string", "Item name (case-insensitive exact match, or substring if contains=true)", false),
-                ("contains", "boolean", "Treat 'name' as a substring search (default false)", false)),
-            args => GetItem(svc, args));
-
-        registry.Add(
-            "get_action",
-            "Get action",
-            "Look up an action by ID or name (description comes from ActionTransient and may be absent).",
-            Json.Schema(
-                ("actionId", "integer", "Action id", false),
-                ("name", "string", "Action name (case-insensitive)", false)),
-            args => GetAction(svc, args));
-
-        registry.Add(
-            "get_status",
-            "Get status",
-            "Look up a status (buff/debuff) by ID or name (description, max stacks, dispel/lock flags).",
-            Json.Schema(
-                ("statusId", "integer", "Status id", false),
-                ("name", "string", "Status name (case-insensitive)", false)),
-            args => GetStatus(svc, args));
-
-        registry.Add(
-            "get_territory",
-            "Get territory",
-            "Look up a territory by ID or name (region, zone, map, PvP, mount flags).",
-            Json.Schema(
-                ("territoryId", "integer", "Territory type id", false),
-                ("name", "string", "Territory name (case-insensitive substring)", false)),
-            args => GetTerritory(svc, args));
-
-        registry.Add(
-            "get_class_job",
-            "Get class/job",
-            "Return class/job definitions (omit classJobId to list all).",
-            Json.Schema(
-                ("classJobId", "integer", "Class/job id", false)),
-            args => GetClassJob(svc, args));
+            "lookup_game_entity",
+            "Look up item, action, status, territory, or job",
+            "Look up one Item, Action, Status, TerritoryType, or ClassJob by id or name (omit id for class_job to list all).",
+            Json.SchemaWithEnum("kind", new[] { "item", "action", "status", "territory", "class_job" }, "Entity kind.", true,
+                ("id", "integer", "Row id for the selected kind.", false),
+                ("name", "string", "Name (case-insensitive; substring for territory or item with contains=true).", false),
+                ("contains", "boolean", "Substring search for item name (default false).", false)),
+            args =>
+            {
+                var kind = args.Value<string>("kind");
+                var mapped = (JObject)args.DeepClone();
+                if (args["id"] is { } idTok)
+                {
+                    var key = kind switch
+                    {
+                        "item" => "itemId",
+                        "action" => "actionId",
+                        "status" => "statusId",
+                        "territory" => "territoryId",
+                        "class_job" => "classJobId",
+                        _ => null,
+                    };
+                    if (key is not null) mapped[key] = idTok.DeepClone();
+                }
+                return kind switch
+                {
+                    "item" => GetItem(svc, mapped),
+                    "action" => GetAction(svc, mapped),
+                    "status" => GetStatus(svc, mapped),
+                    "territory" => GetTerritory(svc, mapped),
+                    "class_job" => GetClassJob(svc, mapped),
+                    _ => throw new ToolException("kind must be one of: item, action, status, territory, class_job"),
+                };
+            });
     }
 
     // ------------------------------------------------------------- handlers
@@ -159,7 +133,7 @@ internal static class DataTools
     {
         var name = RequireSheet(args);
         var rowType = GameServices.ResolveRowType(name)
-                      ?? throw new ToolException($"unknown sheet '{name}' (see list_game_data_sheets)");
+                      ?? throw new ToolException($"unknown sheet '{name}' (see game_data(action=list_sheets))");
         var canonical = rowType.GetCustomAttribute<SheetAttribute>()?.Name ?? name;
 
         var excel = Excel(svc);
@@ -213,7 +187,7 @@ internal static class DataTools
         var max = Math.Clamp(args["max"]?.Value<int?>() ?? 25, 1, 200);
 
         var rowType = GameServices.ResolveRowType(name)
-                      ?? throw new ToolException($"unknown sheet '{name}' (see list_game_data_sheets)");
+                      ?? throw new ToolException($"unknown sheet '{name}' (see game_data(action=list_sheets))");
 
         var sheet = OpenSheet(svc, name, rowType)
                     ?? throw new ToolException($"sheet '{name}' could not be opened");
@@ -288,7 +262,7 @@ internal static class DataTools
                     ?? throw new ToolException("missing required parameter: rowId");
 
         var rowType = GameServices.ResolveRowType(name)
-                      ?? throw new ToolException($"unknown sheet '{name}' (see list_game_data_sheets)");
+                      ?? throw new ToolException($"unknown sheet '{name}' (see game_data(action=list_sheets))");
 
         var sheet = OpenSheet(svc, name, rowType)
                     ?? throw new ToolException($"sheet '{name}' could not be opened");
@@ -399,7 +373,7 @@ internal static class DataTools
         }
         else
         {
-            throw new ToolException("provide itemId or name");
+            throw new ToolException("provide id or name");
         }
 
         return new JObject
@@ -443,7 +417,7 @@ internal static class DataTools
         }
         else
         {
-            throw new ToolException("provide actionId or name");
+            throw new ToolException("provide id or name");
         }
 
         // The player-facing description is not on Action; it lives on ActionTransient.
@@ -489,7 +463,7 @@ internal static class DataTools
         }
         else
         {
-            throw new ToolException("provide statusId or name");
+            throw new ToolException("provide id or name");
         }
 
         return new JObject
@@ -535,7 +509,7 @@ internal static class DataTools
         }
         else
         {
-            throw new ToolException("provide territoryId or name");
+            throw new ToolException("provide id or name");
         }
 
         return new JObject

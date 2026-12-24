@@ -13,29 +13,34 @@ internal static class MapQueryTools
 {
     internal static void Register(ToolRegistry registry, GameServices svc)
     {
-        var convert = Json.SchemaWithEnum("sourceSpace", new[] { "world", "map", "texture" }, "Input coordinate space.", true,
-            ("mapId", "integer", "Exact Excel Map row ID; offsets come from that row, not the sign-flipped native agent.", true),
-            ("position", "object", "world: x,z and optional height y. map/texture: x,y; height remains unknown. Texture is 2048x2048 pixels.", true));
-        registry.Add("convert_map_coordinates", "Convert world, map display and texture coordinates",
-            "Convert coordinates between world, map display, and 2048px texture spaces for one Map row (height stays unknown for map/texture input).",
-            convert, args =>
+        var schema = Json.SchemaWithEnum("action", new[] { "convert", "flags", "nearest_aetheryte" }, "Map query operation.", true,
+            ("sourceSpace", "string", "Input space for convert: world, map, or texture.", false),
+            ("mapId", "integer", "Exact Excel Map row ID (convert).", false),
+            ("position", "object", "world x,z(,y) or map/texture x,y.", false),
+            ("territoryId", "integer", "Explicit territory (nearest_aetheryte; defaults current).", false),
+            ("includeAethernet", "boolean", "Include aethernet shards (default false).", false),
+            ("unlockedOnly", "boolean", "Only known unlocked primary aetherytes (default false).", false),
+            ("maxResults", "integer", "Max candidates 1..20 (default 5).", false));
+        schema["properties"]!["sourceSpace"]!["enum"] = new JArray("world", "map", "texture");
+        registry.Add("map_query", "Convert coordinates, read map flags, or find nearest aetheryte",
+            "Convert between world/map/texture spaces (convert), read live map flags (flags), or rank same-territory aetherytes (nearest_aetheryte).",
+            schema, args => args.Value<string>("action") switch
             {
-                var map = Parameters(svc, ReadOnlyArguments.UInt(args,"mapId")) ?? throw new ToolException("Map row not found");
-                if (args["position"] is not JObject point) throw new ToolException("position must be an object");
-                if (args["sourceSpace"]?.Type != JTokenType.String) throw new ToolException("sourceSpace is required");
-                var result = MapCoordinateMath.Describe(map, MapCoordinateMath.ToWorld(map, args.Value<string>("sourceSpace")!, point));
-                result["available"] = true; return result;
+                "convert" => Convert(svc, args),
+                "flags" => Flags(svc),
+                "nearest_aetheryte" => Nearest(svc, args),
+                _ => throw new ToolException("action must be one of: convert, flags, nearest_aetheryte"),
             });
-        registry.Add("get_map_flags", "Read current native map flags",
-            "Read live map flags with territory/map IDs, world X/Z (unknown height), and display coordinates.",
-            Json.Schema(), _ => Flags(svc));
-        registry.Add("find_nearest_aetheryte", "Find nearby static aetheryte locations",
-            "Rank same-territory aetherytes by planar X/Z distance (not route length). Shard unlocks remain unknown.",
-            Json.Schema(("territoryId","integer","Explicit territory; otherwise current logged-in territory.",false),
-                ("position","object","World x,z and optional height y; otherwise local player's position in the current territory.",false),
-                ("includeAethernet","boolean","Include aethernet shards (default false). Their individual unlock state is unknown.",false),
-                ("unlockedOnly","boolean","Filter known unlocked primary teleport destinations (default false).",false),
-                ("maxResults","integer","Maximum candidates, 1..20 (default 5).",false)), args => Nearest(svc,args));
+    }
+
+    private static object Convert(GameServices svc, JObject args)
+    {
+        var map = Parameters(svc, ReadOnlyArguments.UInt(args, "mapId")) ?? throw new ToolException("Map row not found");
+        if (args["position"] is not JObject point) throw new ToolException("position must be an object");
+        if (args["sourceSpace"]?.Type != JTokenType.String) throw new ToolException("sourceSpace is required");
+        var result = MapCoordinateMath.Describe(map, MapCoordinateMath.ToWorld(map, args.Value<string>("sourceSpace")!, point));
+        result["available"] = true;
+        return result;
     }
 
     internal static MapParameters? Parameters(GameServices svc, uint id)

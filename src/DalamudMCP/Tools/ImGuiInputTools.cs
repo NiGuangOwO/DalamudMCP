@@ -26,140 +26,107 @@ internal static partial class ImGuiInputTools
         Hook(svc);
 
         registry.Add(
-            "imgui_state",
-            "Read Dear ImGui's input and focus state",
-            "Return Dear ImGui pointer, focus, hovered/active/nav IDs, inputScheduler state, and physicalCursor.",
-            Json.Schema(),
-            _ => ImGuiState());
+            "imgui_query",
+            "Query Dear ImGui state or windows",
+            "Read Dear ImGui pointer/focus/scheduler state (state) or list Dear ImGui windows with bounds and flags (windows).",
+            Json.SchemaWithEnum("action", new[] { "state", "windows" }, "Query operation.", true,
+                ("contains", "string", "Window name substring (case-insensitive).", false),
+                ("onlyActive", "boolean", "Active windows only (default false).", false),
+                ("onlyVisible", "boolean", "Skip hidden/SkipItems windows (default false).", false),
+                ("max", "integer", "Max windows (default 200).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "state" => ImGuiState(),
+                "windows" => ImGuiWindows(args),
+                _ => throw new ToolException("action must be one of: state, windows"),
+            });
 
-        registry.Add(
-            "imgui_windows",
-            "List Dear ImGui windows",
-            "List Dear ImGui windows with ID, position, size, and active/hidden/collapsed/focused flags.",
-            Json.Schema(
-                ("contains", "string", "Only report windows whose name contains this text (case-insensitive)", false),
-                ("onlyActive", "boolean", "Only report the active window and its focus order (default false)", false),
-                ("onlyVisible", "boolean", "Skip windows that are hidden or have SkipItems set (default false)", false),
-                ("max", "integer", "Maximum windows to report (default 200)", false)),
-            args => ImGuiWindows(args));
-
-        RegisterInjectors(registry);
-        foreach (var tool in registry.Tools.Where(t => t.Name is "imgui_mouse_click" or "imgui_mouse_scroll" or
-                     "imgui_key_press" or "imgui_key" or "imgui_text"))
+        var frameSchema = Json.SchemaWithEnum("action", new[] { "metrics", "layout", "wait" }, "Frame operation.", true,
+            ("windowId", "integer", "Exact window ID for layout (from imgui_query windows).", false),
+            ("childOffset", "integer", "Direct child/popup offset (default 0).", false),
+            ("childLimit", "integer", "Max children 0-32 (default 16).", false),
+            ("drawCommandOffset", "integer", "Draw command offset (default 0).", false),
+            ("drawCommandLimit", "integer", "Max draw commands 0-64 (default 0).", false),
+            ("includeMeshBounds", "boolean", "Inspect vertex/clip bounds (default false).", false),
+            ("frames", "integer", "Frames to wait 1-600 (default 30).", false));
+        var frameProps = (JObject)frameSchema["properties"]!;
+        void SetFrameRange(string name, long max, int? fallback = null)
         {
-            var properties = (JObject)tool.InputSchema["properties"]!;
-            properties["expectedWindow"] = new JObject { ["type"] = "string", ["description"] = "Expected ImGui window guard." };
-            properties["expectedId"] = new JObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue,
-                ["description"] = "Expected hovered/active ID guard." };
+            frameProps[name]!["minimum"] = 0;
+            frameProps[name]!["maximum"] = max;
+            if (fallback is int v) frameProps[name]!["default"] = v;
         }
-        ((JObject)registry.Tools.Single(t => t.Name == "imgui_key").InputSchema["properties"]!)["holdMs"] =
-            new JObject { ["type"] = "integer", ["minimum"] = 50, ["maximum"] = 2000, ["default"] = 1000,
-                ["description"] = "Auto-release lease for down=true." };
-        registry.AddAsync("imgui_cancel_input", "Cancel ImGui input",
-            "Cancel pending/active ImGui input and release agent-owned keys/buttons. Check cleanupConfirmed.", Json.Schema(), _ => CancelAsync(), mutating: true);
-    }
-
-    // ------------------------------------------------------------------
-    // Tool surface
-    // ------------------------------------------------------------------
-
-    private static void RegisterInjectors(ToolRegistry registry)
-    {
+        SetFrameRange("windowId", uint.MaxValue);
+        SetFrameRange("childOffset", int.MaxValue, 0);
+        SetFrameRange("childLimit", 32, 16);
+        SetFrameRange("drawCommandOffset", int.MaxValue, 0);
+        SetFrameRange("drawCommandLimit", 64, 0);
+        frameProps["includeMeshBounds"]!["default"] = false;
         registry.AddAsync(
-            "imgui_mouse_move",
-            "Move the ImGui pointer",
-            "Move the virtual ImGui pointer to (x, y) and report hovered state (never moves OS cursor; preempted by user input).",
-            Json.Schema(
-                ("x", "number", "Target X.", true),
-                ("y", "number", "Target Y.", true),
-                ("settleFrames", "integer", "Settle frames (default 2).", false),
-                ("moveCursor", "boolean", "Legacy; true is refused.", false),
-                ("restoreCursor", "boolean", "Legacy; ignored.", false)),
-            args => RunAsync(Prepare(JobMouseMove(args), args)),
+            "imgui_frame",
+            "Read Dear ImGui frame metrics, layout, or wait",
+            "Read completed-frame metrics (metrics), window layout/draw commands (layout), or wait N ImGui frames (wait).",
+            frameSchema,
+            args => args.Value<string>("action") switch
+            {
+                "metrics" => ReadRenderedFrame(ImGuiMetricsTools.ReadMetrics),
+                "layout" => ReadRenderedFrame(context => ImGuiMetricsTools.ReadWindowLayout(context, ImGuiMetricsTools.ParseLayoutQuery(args))),
+                "wait" => RunAsync(Prepare(JobWait(args), args)),
+                _ => throw new ToolException("action must be one of: metrics, layout, wait"),
+            });
+
+        var inputSchema = Json.SchemaWithEnum("action",
+            new[] { "mouse_move", "mouse_click", "mouse_scroll", "key_press", "key", "text", "hover_grid", "cancel" },
+            "Input operation (Dear ImGui only; never moves OS cursor).", true,
+            ("x", "number", "Target X.", false),
+            ("y", "number", "Target Y.", false),
+            ("button", "integer", "0 left (default), 1 right, 2 middle.", false),
+            ("double", "boolean", "Double-click (default false).", false),
+            ("deltaY", "number", "Vertical wheel delta (default -3).", false),
+            ("deltaX", "number", "Horizontal wheel delta (default 0).", false),
+            ("settleFrames", "integer", "Settle frames.", false),
+            ("moveCursor", "boolean", "Legacy; true is refused.", false),
+            ("restoreCursor", "boolean", "Legacy; ignored.", false),
+            ("key", "string", "ImGui key name (e.g. Enter, Escape, A).", false),
+            ("ctrl", "boolean", "Hold Ctrl.", false),
+            ("shift", "boolean", "Hold Shift.", false),
+            ("alt", "boolean", "Hold Alt.", false),
+            ("down", "boolean", "Key state (true=down, false=up).", false),
+            ("holdMs", "integer", "Auto-release lease 50-2000ms (default 1000).", false),
+            ("text", "string", "UTF-8 text to type.", false),
+            ("charsPerFrame", "integer", $"Chars/frame 1-{TextCharsPerFrame}.", false),
+            ("x0", "number", "Grid left X.", false),
+            ("y0", "number", "Grid top Y.", false),
+            ("x1", "number", "Grid right X.", false),
+            ("y1", "number", "Grid bottom Y.", false),
+            ("cols", "integer", "Grid columns (default 8).", false),
+            ("rows", "integer", "Grid rows (default 8).", false),
+            ("expectedWindow", "string", "Expected ImGui window guard.", false),
+            ("expectedId", "integer", "Expected hovered/active ID guard.", false));
+        var inputProps = (JObject)inputSchema["properties"]!;
+        inputProps["expectedId"]!["minimum"] = 0;
+        inputProps["expectedId"]!["maximum"] = uint.MaxValue;
+        inputProps["holdMs"]!["minimum"] = 50;
+        inputProps["holdMs"]!["maximum"] = 2000;
+        inputProps["holdMs"]!["default"] = 1000;
+        registry.AddAsync(
+            "imgui_input",
+            "Inject bounded Dear ImGui input or cancel",
+            "Send virtual pointer/keyboard/text/grid input to Dear ImGui (preempted by user input) or cancel active input.",
+            inputSchema,
+            args => args.Value<string>("action") switch
+            {
+                "mouse_move" => RunAsync(Prepare(JobMouseMove(args), args)),
+                "mouse_click" => RunAsync(Prepare(JobMouseClick(args), args)),
+                "mouse_scroll" => RunAsync(Prepare(JobMouseScroll(args), args)),
+                "key_press" => RunAsync(Prepare(JobKeyPress(args), args)),
+                "key" => RunAsync(Prepare(JobKey(args), args)),
+                "text" => RunAsync(Prepare(JobText(args), args)),
+                "hover_grid" => RunAsync(Prepare(JobHoverGrid(args), args)),
+                "cancel" => CancelAsync(),
+                _ => throw new ToolException("action must be one of: mouse_move, mouse_click, mouse_scroll, key_press, key, text, hover_grid, cancel"),
+            },
             mutating: true);
-
-        registry.AddAsync(
-            "imgui_mouse_click",
-            "Click with the ImGui pointer",
-            "Click inside Dear ImGui using the virtual pointer (down/up on separate frames; never moves OS cursor).",
-            Json.Schema(
-                ("x", "number", "Target X (omit for current).", false),
-                ("y", "number", "Target Y (omit for current).", false),
-                ("button", "integer", "0 left (default), 1 right, 2 middle.", false),
-                ("double", "boolean", "Double-click (default false).", false),
-                ("settleFrames", "integer", "Settle frames (default 3).", false),
-                ("moveCursor", "boolean", "Legacy; true is refused.", false),
-                ("restoreCursor", "boolean", "Legacy; ignored.", false)),
-            args => RunAsync(Prepare(JobMouseClick(args), args)),
-            mutating: true);
-
-        registry.AddAsync(
-            "imgui_mouse_scroll",
-            "Scroll with the ImGui pointer",
-            "Scroll the Dear ImGui mouse wheel (in wheel notches), optionally moving to (x, y) first.",
-            Json.Schema(
-                ("x", "number", "Target X (omit for current).", false),
-                ("y", "number", "Target Y (omit for current).", false),
-                ("deltaY", "number", "Vertical delta (default -3).", false),
-                ("deltaX", "number", "Horizontal delta (default 0).", false),
-                ("settleFrames", "integer", "Settle frames (default 2).", false)),
-            args => RunAsync(Prepare(JobMouseScroll(args), args)),
-            mutating: true);
-
-        registry.AddAsync(
-            "imgui_key_press",
-            "Press a key in Dear ImGui",
-            "Send a Dear ImGui key press with optional Ctrl/Shift/Alt modifiers (preempted by user input).",
-            Json.Schema(
-                ("key", "string", "ImGui key name (e.g. Enter, Escape, A).", true),
-                ("ctrl", "boolean", "Hold Ctrl.", false),
-                ("shift", "boolean", "Hold Shift.", false),
-                ("alt", "boolean", "Hold Alt.", false)),
-            args => RunAsync(Prepare(JobKeyPress(args), args)),
-            mutating: true);
-
-        registry.AddAsync(
-            "imgui_key",
-            "Set a raw ImGui key state",
-            "Hold (with bounded holdMs lease) or release an agent-owned Dear ImGui key.",
-            Json.Schema(
-                ("key", "string", "ImGui key name.", true),
-                ("down", "boolean", "True=down, false=up.", true)),
-            args => RunAsync(Prepare(JobKey(args), args)),
-            mutating: true);
-
-        registry.AddAsync(
-            "imgui_text",
-            "Type text into Dear ImGui",
-            "Type UTF-8 text (including CJK) into the focused Dear ImGui input field.",
-            Json.Schema(
-                ("text", "string", "Text to type.", true),
-                ("charsPerFrame", "integer", $"Chars/frame, 1-{TextCharsPerFrame} (default {TextCharsPerFrame}).", false)),
-            args => RunAsync(Prepare(JobText(args), args)),
-            mutating: true);
-
-        registry.AddAsync(
-            "imgui_hover_grid",
-            "Sweep the ImGui pointer over a grid",
-            "Sweep the virtual ImGui pointer across a grid to map hovered windows and IDs.",
-            Json.Schema(
-                ("x0", "number", "Left X.", true),
-                ("y0", "number", "Top Y.", true),
-                ("x1", "number", "Right X.", true),
-                ("y1", "number", "Bottom Y.", true),
-                ("cols", "integer", "Columns (default 8).", false),
-                ("rows", "integer", "Rows (default 8).", false),
-                ("settleFrames", "integer", "Settle frames per cell (default 1).", false)),
-            args => RunAsync(Prepare(JobHoverGrid(args), args)),
-            mutating: true);
-
-        registry.AddAsync(
-            "imgui_wait",
-            "Wait a number of ImGui frames",
-            "Wait a given number of Dear ImGui frames before the next read.",
-            Json.Schema(
-                ("frames", "integer", "Frames to wait (1-600, default 30)", false)),
-            args => RunAsync(Prepare(JobWait(args), args)));
     }
 
     // ------------------------------------------------------------------

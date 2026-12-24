@@ -57,20 +57,23 @@ internal sealed class RuntimeTools : IDisposable
                 if(args.Value<string>("action")=="Clear"&&!svc.Config.AllowMutatingTools)throw new ToolException("Clear requires mutation access");
                 return args.Value<string>("action")=="Wait"?await observations.WaitAsync(args).ConfigureAwait(false):observations.Evidence(args);
             });
-        Add(registry,"control","Return runtime explorer process state or up to 256 thread IDs (never suspends).",Json.SchemaWithEnum("action",new[]{"State","Threads"},"Operation",true),args=>
+        Add(registry,"control","Return runtime explorer process state, thread IDs (max 256, never suspends), or recent tool trace.",
+            Json.SchemaWithEnum("action",new[]{"State","Threads","Trace"},"Operation",true,("limit","integer","1..100 for Trace (default 20)",false)),args=>
         {
-            if(args.Value<string>("action")!="Threads")
-                return (object)new{running=!disposed,processId=Environment.ProcessId,independent=true,upstreamEndpoint=(string?)null,pauseSupported=false};
-            using var proc=Process.GetCurrentProcess();
-            return new { threads=proc.Threads.Cast<ProcessThread>().Take(256).Select(t=>new{id=t.Id}).ToArray() };
+            var action = args.Value<string>("action");
+            return action switch
+            {
+                "State" => (object)new{running=!disposed,processId=Environment.ProcessId,independent=true,upstreamEndpoint=(string?)null,pauseSupported=false},
+                "Threads" => ThreadsSnapshot(),
+                "Trace" => new{items=trace.Reverse().Take(RuntimeCatalog.Int(args,"limit",1,100,20)).ToArray()},
+                _ => throw new ToolException("action must be one of: State, Threads, Trace"),
+            };
         });
-        Add(registry,"trace","Return the latest 100 runtime explorer calls (tool name, UTC time, success only).",Json.Schema(("limit","integer","1..100",false)),args=>new{items=trace.Reverse().Take(RuntimeCatalog.Int(args,"limit",1,100,20)).ToArray()});
-        registry.Add("data","Read game data","Shortcut for game-data tools: Sheets, Schema, Search, or Row.",Json.SchemaWithEnum("action",new[]{"Sheets","Schema","Search","Row"},"Operation",true,("sheet","string","Sheet name",false),("rowId","integer","Row id",false),("query","string","Text search",false),("maxResults","integer","Result limit",false)),args=>
-        {
-            var name=args.Value<string>("action") switch{"Sheets"=>"list_game_data_sheets","Schema"=>"get_game_data_sheet_info","Search"=>"search_game_data","Row"=>"get_game_data_row",_=>throw new ToolException("Unknown data action")};
-            var forwarded=(JObject)args.DeepClone();if(args["maxResults"] is {} max)forwarded["max"]=max;
-            return registry.Find(name)!.Handler!(forwarded);
-        });
+    }
+    private static object ThreadsSnapshot()
+    {
+        using var proc=Process.GetCurrentProcess();
+        return new { threads=proc.Threads.Cast<ProcessThread>().Take(256).Select(t=>new{id=t.Id}).ToArray() };
     }
     private void Add(ToolRegistry registry,string name,string description,JObject schema,Func<JObject,object?> handler,bool mutating=false)
     {

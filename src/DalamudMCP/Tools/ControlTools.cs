@@ -44,105 +44,39 @@ internal static unsafe class ControlTools
             mutating: true);
 
         registry.Add(
-            "use_duty_action",
-            "Use duty action",
-            "Fires one of the two duty actions (the extra buttons a duty grants), addressed as slot 1 or 2.",
-            Json.Schema(
-                ("slot", "integer", "Duty action slot: 1 or 2", true)),
-            args => UseDutyAction(svc, args),
-            mutating: true);
-
-        registry.Add(
-            "use_general_action",
-            "Use general action",
-            "Execute a general action by ID (e.g. 2 jump, 4 sprint, 13 auto-run, 23 dismount, 44 accept raise).",
-            Json.Schema(
-                ("actionId", "integer", "General action id", true)),
-            args => UseGeneralAction(svc, args),
-            mutating: true);
-
-        registry.Add(
             "set_target",
-            "Set target",
-            "Targets a game object by id or by name (exact match first, then substring).",
+            "Set target or focus target",
+            "Target (or focus-target when focus=true) a game object by id or name; empty args with focus=true clears focus target.",
             Json.Schema(
-                ("targetObjectId", "integer", "Game object id to target", false),
-                ("targetName", "string", "Object name to target", false)),
-            args => SetTarget(svc, args, focus: false),
+                ("targetObjectId", "integer", "Game object id to target.", false),
+                ("targetName", "string", "Object name to target (exact first, then substring).", false),
+                ("focus", "boolean", "Set focus target instead of hard target (default false).", false)),
+            args => SetTarget(svc, args, focus: args.Value<bool?>("focus") == true),
             mutating: true);
 
         registry.Add(
-            "set_focus_target",
-            "Set focus target",
-            "Sets the focus target by id or name; with no arguments the focus target is cleared.",
-            Json.Schema(
-                ("targetObjectId", "integer", "Game object id to focus", false),
-                ("targetName", "string", "Object name to focus", false)),
-            args => SetTarget(svc, args, focus: true),
-            mutating: true);
-
-        registry.Add(
-            "interact_with_target",
-            "Interact with target",
-            "Interacts with the current target (talk to NPCs, open chests, gather, etc.).",
-            Json.Schema(),
-            _ => InteractWithTarget(svc),
-            mutating: true);
-
-        registry.Add(
-            "dismount",
-            "Dismount",
-            "Dismounts the current mount (no-op report when not mounted).",
-            Json.Schema(),
-            _ => General(svc, 23, reportMounted: true),
-            mutating: true);
-
-        registry.Add(
-            "cancel_cast",
-            "Cancel cast",
-            "Cancels the action currently being cast.",
-            Json.Schema(),
-            _ => CancelCast(svc),
-            mutating: true);
-
-        registry.Add(
-            "accept_raise",
-            "Accept raise",
-            "Accepts a pending raise/rescue.",
-            Json.Schema(),
-            _ => General(svc, 44),
-            mutating: true);
-
-        registry.Add(
-            "toggle_sprint",
-            "Toggle sprint",
-            "Toggles the sprint general action.",
-            Json.Schema(),
-            _ => General(svc, 4),
-            mutating: true);
-
-        registry.Add(
-            "jump",
-            "Jump",
-            "Presses the jump general action once.",
-            Json.Schema(),
-            _ => General(svc, 2),
-            mutating: true);
-
-        registry.Add(
-            "toggle_autorun",
-            "Toggle auto-run",
-            "Toggles auto-run on or off.",
-            Json.Schema(),
-            _ => General(svc, 13),
-            mutating: true);
-
-        registry.Add(
-            "face_target",
-            "Face target",
-            "Turns the character to face the current target.",
-            Json.Schema(),
-            _ => FaceTarget(svc),
+            "character_control",
+            "Run character action or control toggle",
+            "Run duty/general action, interact with target, dismount, cancel cast, accept raise, toggle sprint/autorun, jump, or face target.",
+            Json.SchemaWithEnum("action",
+                new[] { "duty_action", "general_action", "interact_target", "dismount", "cancel_cast", "accept_raise", "toggle_sprint", "jump", "toggle_autorun", "face_target" },
+                "Character control operation.", true,
+                ("slot", "integer", "Duty action slot: 1 or 2 (duty_action).", false),
+                ("actionId", "integer", "General action id (general_action).", false)),
+            args => args.Value<string>("action") switch
+            {
+                "duty_action" => UseDutyAction(svc, args),
+                "general_action" => UseGeneralAction(svc, args),
+                "interact_target" => InteractWithTarget(svc),
+                "dismount" => General(svc, 23, reportMounted: true),
+                "cancel_cast" => CancelCast(svc),
+                "accept_raise" => General(svc, 44),
+                "toggle_sprint" => General(svc, 4),
+                "jump" => General(svc, 2),
+                "toggle_autorun" => General(svc, 13),
+                "face_target" => FaceTarget(svc),
+                _ => throw new ToolException("action must be one of: duty_action, general_action, interact_target, dismount, cancel_cast, accept_raise, toggle_sprint, jump, toggle_autorun, face_target"),
+            },
             mutating: true);
     }
 

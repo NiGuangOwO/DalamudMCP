@@ -46,35 +46,21 @@ internal static class ObjectTools
             args => Party(svc, args));
 
         registry.Add(
-            "get_targets",
-            "Get targets",
-            "Return current hard, focus, soft, mouseover, and previous targets.",
-            Json.Schema(),
-            _ => Targets(svc));
-
-        registry.Add(
-            "get_fates",
-            "Get FATEs",
-            "List active FATEs in the current zone (or inspect one by fateId).",
-            Json.Schema(
-                ("fateId", "integer", "Optional: inspect one FATE by id", false)),
-            args => Fates(svc, args));
-
-        registry.Add(
-            "get_nearby_enemies",
-            "Get nearby enemies",
-            "List alive Battle NPCs within a radius, sorted by distance.",
-            Json.Schema(
-                ("radius", "number", "Search radius in yalms (default 30)", false),
-                ("max", "integer", "Maximum enemies to return (default 50)", false)),
-            args => NearbyEnemies(svc, args));
-
-        registry.Add(
-            "get_object_table_info",
-            "Get object table info",
-            "Return raw object-table addresses and per-array entry counts.",
-            Json.Schema(),
-            _ => ObjectTableInfo(svc));
+            "get_world_state",
+            "Read targets, FATEs, nearby enemies, or object table info",
+            "Read current targets (targets), active FATEs (fates), alive nearby Battle NPCs (nearby_enemies), or raw object-table info (object_table_info).",
+            Json.SchemaWithEnum("section", new[] { "targets", "fates", "nearby_enemies", "object_table_info" }, "World state section.", true,
+                ("fateId", "integer", "Optional FATE id (fates).", false),
+                ("radius", "number", "Search radius in yalms (nearby_enemies, default 30).", false),
+                ("max", "integer", "Max enemies (nearby_enemies, default 50).", false)),
+            args => args.Value<string>("section") switch
+            {
+                "targets" => Targets(svc),
+                "fates" => Fates(svc, args),
+                "nearby_enemies" => NearbyEnemies(svc, args),
+                "object_table_info" => ObjectTableInfo(svc),
+                _ => throw new ToolException("section must be one of: targets, fates, nearby_enemies, object_table_info"),
+            });
     }
 
     // ------------------------------------------------------------- handlers

@@ -25,35 +25,43 @@ internal static unsafe class DropdownTools
                 var result = ReadAt(target.Node, MapTools.Integer(args, "offset", 0, 0, 1024), MapTools.Integer(args, "max", 40, 1, 100));
                 result["addon"] = target.Name; result["addonId"] = target.Id; return result;
             });
-        var openSchema = Common();
-        openSchema["properties"]!["open"] = new JObject { ["type"] = "boolean" };
-        openSchema["properties"]!["expectedOpen"] = new JObject { ["type"] = "boolean" };
-        openSchema["properties"]!["dryRun"] = new JObject { ["type"] = "boolean" };
-        ((JArray)openSchema["required"]!).Add("open");
-        registry.Add("set_addon_dropdown_open", "Open or close an observed native dropdown",
-            "Open or close a native DropDownList via its checkbox and registered ButtonClick (re-query settled state before selecting).", openSchema, args =>
+        var control = Common();
+        var controlProps = (JObject)control["properties"]!;
+        controlProps["action"] = new JObject
+        {
+            ["type"] = "string",
+            ["enum"] = new JArray("set_open", "select_item"),
+            ["description"] = "Dropdown mutation.",
+        };
+        controlProps["open"] = new JObject { ["type"] = "boolean" };
+        controlProps["expectedOpen"] = new JObject { ["type"] = "boolean" };
+        controlProps["index"] = new JObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 1023 };
+        controlProps["expectedLabel"] = new JObject { ["type"] = "string", ["description"] = "Exact current label at index (select_item)." };
+        controlProps["expectedIndex"] = new JObject { ["type"] = "integer", ["minimum"] = -1, ["maximum"] = 1023 };
+        controlProps["dryRun"] = new JObject { ["type"] = "boolean" };
+        ((JArray)control["required"]!).Insert(0, "action");
+        registry.Add("addon_dropdown_control", "Open/close or select an observed native dropdown",
+            "Open/close a DropDownList (set_open) or select an option by index and exact expectedLabel (select_item).", control, args =>
             {
-                var desired = CheckboxTools.StrictBoolean(args, "open");
-                var expected = args["expectedOpen"] == null ? (bool?)null : CheckboxTools.StrictBoolean(args, "expectedOpen");
-                var target = Resolve(args);
-                var result = OpenAt(target.Node, desired, expected, CheckboxTools.StrictBoolean(args, "dryRun", false));
-                return Finish(result, target, args);
-            }, mutating: true);
-        var set = Common();
-        set["properties"]!["index"] = new JObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 1023 };
-        set["properties"]!["expectedLabel"] = new JObject { ["type"] = "string", ["description"] = "Required exact current label at index, from get_addon_dropdown." };
-        set["properties"]!["expectedIndex"] = new JObject { ["type"] = "integer", ["minimum"] = -1, ["maximum"] = 1023 };
-        set["properties"]!["dryRun"] = new JObject { ["type"] = "boolean" };
-        ((JArray)set["required"]!).Add("index"); ((JArray)set["required"]!).Add("expectedLabel");
-        registry.Add("select_addon_dropdown_item", "Select an observed native dropdown option",
-            "Select an option in an open native dropdown by index and exact expectedLabel.", set, args =>
-            {
-                var index = MapTools.Integer(args, "index", -1, 0, 1023);
-                if (index < 0 || args["expectedLabel"]?.Type != JTokenType.String) throw new ToolException("index and string expectedLabel are required");
-                var expected = args["expectedIndex"] == null ? (int?)null : MapTools.Integer(args, "expectedIndex", -1, -1, 1023);
-                var target = Resolve(args);
-                var result = SelectAt(target.Node, index, args.Value<string>("expectedLabel")!, expected, CheckboxTools.StrictBoolean(args, "dryRun", false));
-                return Finish(result, target, args);
+                var action = args.Value<string>("action");
+                if (action == "set_open")
+                {
+                    var desired = CheckboxTools.StrictBoolean(args, "open");
+                    var expected = args["expectedOpen"] == null ? (bool?)null : CheckboxTools.StrictBoolean(args, "expectedOpen");
+                    var target = Resolve(args);
+                    var result = OpenAt(target.Node, desired, expected, CheckboxTools.StrictBoolean(args, "dryRun", false));
+                    return Finish(result, target, args);
+                }
+                if (action == "select_item")
+                {
+                    var index = MapTools.Integer(args, "index", -1, 0, 1023);
+                    if (index < 0 || args["expectedLabel"]?.Type != JTokenType.String) throw new ToolException("index and string expectedLabel are required");
+                    var expected = args["expectedIndex"] == null ? (int?)null : MapTools.Integer(args, "expectedIndex", -1, -1, 1023);
+                    var target = Resolve(args);
+                    var result = SelectAt(target.Node, index, args.Value<string>("expectedLabel")!, expected, CheckboxTools.StrictBoolean(args, "dryRun", false));
+                    return Finish(result, target, args);
+                }
+                throw new ToolException("action must be one of: set_open, select_item");
             }, mutating: true);
     }
 
@@ -145,7 +153,7 @@ internal static unsafe class DropdownTools
         var owner = MemoryProbe.TryReadStruct<AtkResNode>((ulong)node, out _);
         if (!owner.HasValue || NativeUiVisibility.Read(node) != true || (owner.Value.NodeFlags & NodeFlags.Enabled) == 0) throw new ToolException("dropdown is hidden, disabled or unknown");
         if (pending) throw new ToolException("dropdown open-state change is pending; re-query after the next frame");
-        if (!isOpen) throw new ToolException("dropdown is closed; use set_addon_dropdown_open and re-query after the transition");
+        if (!isOpen) throw new ToolException("dropdown is closed; use addon_dropdown_control(action=set_open) and re-query after the transition");
         var listState = MemoryProbe.TryReadStruct<AtkComponentList>((ulong)list, out _);
         var listOwner = listState.HasValue ? MemoryProbe.TryReadStruct<AtkResNode>((ulong)listState.Value.OwnerNode, out _) : null;
         if (!listOwner.HasValue || NativeUiVisibility.Read((nint)listState!.Value.OwnerNode) != true || (listOwner.Value.NodeFlags & NodeFlags.Enabled) == 0)

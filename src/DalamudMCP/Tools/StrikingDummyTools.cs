@@ -24,7 +24,7 @@ internal sealed class StrikingDummyTools(GameServices svc, CancellationToken lif
     {
         var tools = new StrikingDummyTools(svc, lifetime);
         var schema = Json.Schema(
-            ("gameObjectId", "string", "Exact live gameObjectId from get_targets or get_game_objects, decimal or 0x-prefixed.", true),
+            ("gameObjectId", "string", "Exact live gameObjectId from get_world_state(section=targets) or get_game_objects, decimal or 0x-prefixed.", true),
             ("expectedBaseId", "integer", "Exact observed live striking dummy baseId.", true),
             ("expectedTerritoryId", "integer", "Exact current territoryType from get_client_state.", true),
             ("dryRun", "boolean", "Default true; validate target and read local enmity without submitting the command.", false));

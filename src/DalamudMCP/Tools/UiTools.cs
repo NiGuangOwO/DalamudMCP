@@ -120,28 +120,20 @@ internal static class UiTools
     {
         var names = OpenableAgents.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
 
+        var windowSchema = Json.SchemaWithEnum("action", new[] { "open", "close" }, "Open or close an allowlisted system addon.", true,
+            ("addon", "string", "Which addon to open or close.", true));
+        windowSchema["properties"]!["addon"]!["enum"] = new JArray(names);
         registry.Add(
-            "open_addon",
-            "Open an addon (UI window)",
-            "Open an allowlisted system addon via AgentInterface.Show (Inventory uses UIModule.OpenInventory and reads back open state).",
-            Json.SchemaWithEnum(
-                "addon",
-                names,
-                "Which addon to open.",
-                true),
-            args => OpenAddon(args),
-            mutating: true);
-
-        registry.Add(
-            "close_addon",
-            "Close an addon (UI window)",
-            "Close an allowlisted system addon via AgentInterface.Hide (Inventory uses UIModule.CloseInventory and reads back state).",
-            Json.SchemaWithEnum(
-                "addon",
-                names,
-                "Which addon to close.",
-                true),
-            args => CloseAddon(args),
+            "addon_window",
+            "Open or close a system addon",
+            "Open (open) or close (close) an allowlisted system addon via AgentInterface (Inventory uses UIModule and reads back state).",
+            windowSchema,
+            args => args.Value<string>("action") switch
+            {
+                "open" => OpenAddon(args),
+                "close" => CloseAddon(args),
+                _ => throw new ToolException("action must be one of: open, close"),
+            },
             mutating: true);
 
         registry.Add(
@@ -154,7 +146,7 @@ internal static class UiTools
         registry.Add(
             "list_loaded_addons",
             "Discover loaded native UI windows",
-            "List exact names and IDs of loaded native addons, including windows outside the open_addon allowlist.",
+            "List exact names and IDs of loaded native addons, including windows outside the addon_window allowlist.",
             Json.Schema(
                 ("nameContains", "string", "Optional case-insensitive internal-name substring.", false),
                 ("visibleOnly", "boolean", "Only return visible windows (default true).", false),
@@ -223,76 +215,55 @@ internal static class UiTools
             args => SelectAddonMenuItemAsync(svc, args, inputLifetime),
             mutating: true);
 
-        // Temporary diagnostic tools for the click-dispatch investigation. Mutating: the
-        // enable variant swaps a live vtable slot inside the game process.
+        var probeControlSchema = Json.SchemaWithEnum("probe",
+            new[] { "receive_event", "receive_event_listener", "callback" },
+            "Diagnostic probe target.", true,
+            ("action", "string", "enable or disable.", true),
+            ("addon", "string", "Addon name (receive_event/receive_event_listener).", false),
+            ("addonId", "integer", "Raw AtkUnitBase id (overrides addon).", false),
+            ("nodeId", "integer", "Target node id (receive_event_listener enable).", false));
+        probeControlSchema["properties"]!["action"]!["enum"] = new JArray("enable", "disable");
         registry.Add(
-            "probe_receive_event_enable",
-            "Hook one addon's ReceiveEvent (diagnostic)",
-            "Diagnostic: hook one loaded addon's ReceiveEvent vtable slot to capture incoming UI events. Read with probe_receive_event_dump; remove with probe_receive_event_disable.",
-            Json.Schema(
-                ("addon", "string", "Addon name to hook (raw loaded addon name, e.g. Currency)", false),
-                ("addonId", "integer", "Raw AtkUnitBase id of the addon to hook (overrides addon)", false)),
-            args => ProbeEnable(args),
+            "addon_probe_control",
+            "Enable or disable diagnostic UI probes",
+            "Hook/unhook ReceiveEvent on an addon (receive_event), a node's first listener (receive_event_listener), or global FireCallback (callback).",
+            probeControlSchema,
+            args =>
+            {
+                var probe = args.Value<string>("probe");
+                var action = args.Value<string>("action");
+                if (action is not ("enable" or "disable"))
+                    throw new ToolException("action must be one of: enable, disable");
+                return (probe, action) switch
+                {
+                    ("receive_event", "enable") => ProbeEnable(args),
+                    ("receive_event_listener", "enable") => ProbeEnableListener(args),
+                    ("receive_event" or "receive_event_listener", "disable") => AtkEventProbe.Disable(),
+                    ("callback", "enable") => CallbackProbe.Enable(),
+                    ("callback", "disable") => CallbackProbe.Disable(),
+                    _ => throw new ToolException("probe must be one of: receive_event, receive_event_listener, callback"),
+                };
+            },
             mutating: true);
 
         registry.Add(
-            "probe_receive_event_disable",
-            "Unhook the ReceiveEvent probe (diagnostic)",
-            "Restore the ReceiveEvent vtable slot hooked by probe_receive_event_enable.",
-            Json.Schema(),
-            _ => AtkEventProbe.Disable(),
-            mutating: true);
-
-        registry.Add(
-            "probe_receive_event_enable_listener",
-            "Hook one node's registered listener ReceiveEvent (diagnostic)",
-            "Diagnostic: hook a node's first registered listener ReceiveEvent vtable slot (where real component clicks land). Read with probe_receive_event_dump.",
-            Json.Schema(
-                ("addon", "string", "Addon name to hook (raw loaded addon name, e.g. Currency)", false),
-                ("addonId", "integer", "Raw AtkUnitBase id of the addon to hook (overrides addon)", false),
-                ("nodeId", "integer", "Node whose first registered listener should be hooked", true)),
-            args => ProbeEnableListener(args),
-            mutating: true);
-
-        registry.Add(
-            "probe_receive_event_dump",
-            "Dump captured ReceiveEvent calls (diagnostic)",
-            "Return ReceiveEvent calls captured since the probe was enabled.",
-            Json.Schema(),
-            _ => AtkEventProbe.Dump());
-
-        // FireCallback probe (modelled on SimpleTweaks' Addon Logging → Callbacks): a
-        // global inline detour recording every addon callback with its decoded AtkValue[]
-        // arguments. This captures the semantic layer real UI clicks funnel into.
-        registry.Add(
-            "probe_callback_enable",
-            "Hook the global FireCallback (diagnostic)",
-            "Diagnostic: install a global hook on AtkUnitBase.FireCallback to record addon callbacks with decoded AtkValue[] args. Read with probe_callback_dump; remove with probe_callback_disable.",
-            Json.Schema(),
-            _ => CallbackProbe.Enable(),
-            mutating: true);
-
-        registry.Add(
-            "probe_callback_disable",
-            "Unhook the FireCallback probe (diagnostic)",
-            "Remove the global FireCallback hook installed by probe_callback_enable.",
-            Json.Schema(),
-            _ => CallbackProbe.Disable(),
-            mutating: true);
-
-        registry.Add(
-            "probe_callback_dump",
-            "Dump captured FireCallback calls (diagnostic)",
-            "Return FireCallback invocations captured since probe_callback_enable.",
-            Json.Schema(),
-            _ => CallbackProbe.Dump());
+            "addon_probe_dump",
+            "Dump captured diagnostic UI probe events",
+            "Return captured ReceiveEvent (receive_event) or FireCallback (callback) calls since the probe was enabled.",
+            Json.SchemaWithEnum("probe", new[] { "receive_event", "callback" }, "Diagnostic probe to dump.", true),
+            args => args.Value<string>("probe") switch
+            {
+                "receive_event" => AtkEventProbe.Dump(),
+                "callback" => CallbackProbe.Dump(),
+                _ => throw new ToolException("probe must be one of: receive_event, callback"),
+            });
     }
 
     private static unsafe object ProbeEnable(JObject args)
     {
         var unit = ResolveAddon(args["addon"]?.Value<string>(), args["addonId"]);
         if (unit is null)
-            return Json.ToolError("no addon resolved for probe_receive_event_enable");
+            return Json.ToolError("no addon resolved for addon_probe_control(probe=receive_event, action=enable)");
         return AtkEventProbe.Enable(unit);
     }
 
@@ -304,7 +275,7 @@ internal static class UiTools
     {
         var unit = ResolveAddon(args["addon"]?.Value<string>(), args["addonId"]);
         if (unit is null)
-            return Json.ToolError("no addon resolved for probe_receive_event_enable_listener");
+            return Json.ToolError("no addon resolved for addon_probe_control(probe=receive_event_listener, action=enable)");
 
         var nodeId = args["nodeId"]?.Value<int?>();
         if (nodeId is null)
@@ -363,7 +334,7 @@ internal static class UiTools
             return Json.ToolError("missing required parameter: addon");
 
         if (!OpenableAgents.TryGetValue(addon, out var agentId))
-            return Json.ToolError($"unknown addon '{addon}'; see open_addon's enum for the allowlist");
+            return Json.ToolError($"unknown addon '{addon}'; see addon_window's addon enum for the allowlist");
 
         if (agentId == AgentId.Inventory) return InventoryUiTools.Set(true);
 
@@ -386,7 +357,7 @@ internal static class UiTools
             return Json.ToolError("missing required parameter: addon");
 
         if (!OpenableAgents.TryGetValue(addon, out var agentId))
-            return Json.ToolError($"unknown addon '{addon}'; see close_addon's enum for the allowlist");
+            return Json.ToolError($"unknown addon '{addon}'; see addon_window's addon enum for the allowlist");
 
         if (agentId == AgentId.Inventory) return InventoryUiTools.Set(false);
 
@@ -838,8 +809,8 @@ internal static class UiTools
                 loaded = DescribeLoadedAddons(mgr);
             return addonName is not null
                 ? Json.ToolError($"no loaded addon named '{addonName}' was found; open it with " +
-                                 $"open_addon first, or pass the addon's raw addonId.{loaded}")
-                : Json.ToolError("no addon resolved; pass 'addon' (a name from the open_addon " +
+                                 $"addon_window(action=open) first, or pass the addon's raw addonId.{loaded}")
+                : Json.ToolError("no addon resolved; pass 'addon' (a name from the addon_window " +
                                  "allowlist) or 'addonId'");
         }
 
@@ -1051,7 +1022,7 @@ internal static class UiTools
     {
         var unit = ResolveAddon(args["addon"]?.Value<string>(), args["addonId"]);
         if (unit is null)
-            return Json.ToolError("no addon resolved; pass 'addon' (a name from the open_addon " +
+            return Json.ToolError("no addon resolved; pass 'addon' (a name from the addon_window " +
                                   "allowlist) or 'addonId'");
 
         if (!unit->IsReady)

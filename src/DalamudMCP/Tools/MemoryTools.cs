@@ -30,65 +30,49 @@ internal static class MemoryTools
 
     public static void Register(ToolRegistry registry, GameServices svc)
     {
+        var readSchema = Json.SchemaWithEnum("action", new[] { "address", "pointer_chain", "object" }, "Read mode.", true,
+            ("address", "string", "Absolute hex address (or explicit object address).", false),
+            ("format", "string", "Decode format (default hexdump).", false),
+            ("length", "integer", "Bytes to read (default 256/1024 address, 64 object).", false),
+            ("offsets", "array of integer or string", "Pointer chain offsets (pointer_chain).", false),
+            ("valueFormat", "string", "Final decode format (pointer_chain).", false),
+            ("entityId", "integer", "Object entity id (object).", false),
+            ("objectIndex", "integer", "Object table index (object).", false),
+            ("localPlayer", "boolean", "Use local player (object).", false),
+            ("offset", "integer", "Byte offset from object base (object, default 0).", false));
+        readSchema["properties"]!["format"]!["enum"] = new JArray(ReadFormats);
         registry.Add(
-            "read_memory",
-            "Read memory",
-            "Read raw process memory at an absolute hex address as a hexdump or scalar value (validated against OS memory regions first).",
-            Json.SchemaWithEnum(
-                "format", ReadFormats, "How to decode the bytes (default hexdump)", false,
-                ("address", "string", "Absolute address, e.g. \"0x7FF6A1B2C3D4\"", true),
-                ("length", "integer", "Bytes to read. Defaults to 256 for hexdump, 1024 for string, else the format's size.", false)),
-            args => ReadMemory(svc, args));
+            "memory_read",
+            "Read raw memory, pointer chain, or object memory",
+            "Read validated process memory at an address (address), follow a pointer chain (pointer_chain), or read at a game object + offset (object).",
+            readSchema,
+            args => args.Value<string>("action") switch
+            {
+                "address" => ReadMemory(svc, args),
+                "pointer_chain" => ReadPointerChain(svc, args),
+                "object" => ReadObjectMemory(svc, args),
+                _ => throw new ToolException("action must be one of: address, pointer_chain, object"),
+            });
 
+        var inspectSchema = Json.SchemaWithEnum("action", new[] { "region", "module_info", "scan_signature" }, "Inspect mode.", true,
+            ("address", "string", "Absolute hex address (region).", false),
+            ("length", "integer", "Range length in bytes (region).", false),
+            ("section", "string", "Module section for scan_signature (default text).", false),
+            ("signature", "string", "Byte pattern with ?? wildcards (scan_signature).", false),
+            ("maxResults", "integer", "Max matches (default 1; 0=up to 4096).", false));
+        inspectSchema["properties"]!["section"]!["enum"] = new JArray("text", "data", "rdata", "module");
         registry.Add(
-            "query_memory_region",
-            "Query memory region",
-            "Report OS memory-region state (committed, readable, writable, executable, protection) for an address range.",
-            Json.Schema(
-                ("address", "string", "Absolute address to describe, e.g. \"0x7FF6A1B2C3D4\"", true),
-                ("length", "integer", "Also report every region spanning this many bytes from the address", false)),
-            args => QueryRegion(args));
-
-        registry.Add(
-            "read_pointer_chain",
-            "Read pointer chain",
-            "Dereference a multi-level pointer chain from a base address and offsets, returning each intermediate step and optional final value.",
-            Json.Schema(
-                ("address", "string", "Base address to start from, e.g. \"0x7FF6A1B2C3D4\"", true),
-                ("offsets", "array of integer or string", "Offsets applied after each dereference, one per level. JSON has no hex literals, so pass hex as a string: [16, 448] and [\"0x10\", \"0x1C0\"] both work.", true),
-                ("valueFormat", "string", "Optional: also decode a value at the final address (same names as read_memory)", false)),
-            args => ReadPointerChain(svc, args));
-
-        registry.Add(
-            "get_module_info",
-            "Get module info",
-            "Return the game module base address and .text/.data/.rdata section bases and sizes as hex strings.",
-            Json.Schema(),
-            _ => ModuleInfo(svc));
-
-        registry.Add(
-            "scan_signature",
-            "Scan signature",
-            "Scan a game module section for a byte pattern with ?? wildcards using Dalamud's signature scanner.",
-            Json.SchemaWithEnum(
-                "section", new[] { "text", "data", "rdata", "module" }, "Section (default text).", false,
-                ("signature", "string", "Pattern with ?? wildcards.", true),
-                ("maxResults", "integer", "Max matches (default 1; 0=up to 4096).", false)),
-            args => ScanSignature(svc, args));
-
-        registry.Add(
-            "read_object_memory",
-            "Read object memory",
-            "Read memory at a resolved game object's address plus an offset (by entityId, objectIndex, localPlayer, or address).",
-            Json.SchemaWithEnum(
-                "format", ReadFormats, "Decode format (default hexdump).", false,
-                ("entityId", "integer", "Object entity id.", false),
-                ("objectIndex", "integer", "Object table index.", false),
-                ("localPlayer", "boolean", "Use local player.", false),
-                ("address", "string", "Explicit object address.", false),
-                ("offset", "integer", "Byte offset (default 0).", false),
-                ("length", "integer", "Bytes to read (default 64).", false)),
-            args => ReadObjectMemory(svc, args));
+            "memory_inspect",
+            "Inspect memory region, module sections, or scan signatures",
+            "Describe OS memory region state (region), return game module base/sections (module_info), or scan a pattern (scan_signature).",
+            inspectSchema,
+            args => args.Value<string>("action") switch
+            {
+                "region" => QueryRegion(args),
+                "module_info" => ModuleInfo(svc),
+                "scan_signature" => ScanSignature(svc, args),
+                _ => throw new ToolException("action must be one of: region, module_info, scan_signature"),
+            });
     }
 
     // ------------------------------------------------------------- handlers

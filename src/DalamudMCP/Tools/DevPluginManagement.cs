@@ -17,33 +17,6 @@ internal static partial class DevPluginTools
     private static object Configuration() => Service(typeof(IDalamudPluginInterface).Assembly,
         "Dalamud.Configuration.Internal.DalamudConfiguration");
 
-    private static void RegisterManagement(ToolRegistry registry, GameServices svc)
-    {
-        registry.Add("list_dev_plugins", "List local development plugins",
-            "List registered dev plugins and explicit absolute DLL load locations (including missing DLLs) with exact filePath and settings.",
-            Json.Schema(("query", "string", "Optional name or path substring, at most 128 characters.", false),
-                ("cursor", "integer", "Offset from the previous page, default 0.", false),
-                ("limit", "integer", "Page size 1-100, default 50.", false)),
-            args => ListDevelopment(Manager(), Configuration(), args));
-        registry.Add("set_dev_plugin_settings", "Change one development plugin's settings",
-            "Update only supplied startOnBoot, autoReload, or notifyForErrors flags for an exact dev DLL without loading/unloading it (refuses MCP host).",
-            Json.Schema(("filePath", "string", "Exact absolute DLL path from list_dev_plugins.", true),
-                ("startOnBoot", "boolean", "Load this developer plugin when Dalamud starts.", false),
-                ("autoReload", "boolean", "Reload on DLL changes.", false),
-                ("notifyForErrors", "boolean", "Show notifications for this plugin's errors.", false)),
-            args => SetDevelopmentSettings(svc, args), mutating: true);
-        registry.AddAsync("unload_dev_plugin", "Unload one development plugin",
-            "Unload a registered dev plugin while preserving its registration, files, config, and watcher settings (refuses MCP host).",
-            Json.Schema(("filePath", "string", "Exact absolute registered DLL path.", true),
-                ("timeoutMs", "integer", "Wait budget 1000-30000ms, default 15000.", false)),
-            args => StopDevelopment(svc, args, remove: false), mutating: true);
-        registry.AddAsync("remove_dev_plugin", "Remove one development DLL registration",
-            "Unload a dev plugin and remove its exact explicit DLL load-location entry (never deletes files/config or folder locations; refuses MCP host).",
-            Json.Schema(("filePath", "string", "Exact absolute DLL path with an explicit configured location.", true),
-                ("timeoutMs", "integer", "Wait budget 1000-30000ms, default 15000.", false)),
-            args => StopDevelopment(svc, args, remove: true), mutating: true);
-    }
-
     private static IList Locations(object configuration)
     {
         var locations = Property(configuration, "DevPluginLoadLocations") as IList
@@ -168,7 +141,7 @@ internal static partial class DevPluginTools
             if (changed) save.Invoke(configuration, null);
             if (!ReferenceEquals(Snapshot(manager, path).Instance, target) ||
                 properties.Any(p => !Equals(p.Property.GetValue(target), args.Value<bool>(p.Key))))
-                throw new ToolException("developer settings changed during verification; inspect list_dev_plugins");
+                throw new ToolException("developer settings changed during verification; inspect dev_plugin_query(action=list)");
             var result = DevelopmentRow(Installed(manager), Locations(configuration).Cast<object>().ToArray(), path);
             result["settingsChanged"] = changed; result["saveQueued"] = changed; result["stateVerified"] = true;
             return result;
@@ -277,7 +250,7 @@ internal static partial class DevPluginTools
                         if (target is not null) removeMethod!.Invoke(manager, new[] { target });
                         if (Snapshot(manager, path).Instance is not null ||
                             Locations(configuration!).Cast<object>().Any(p => SamePath(AbsoluteDll(p), path)))
-                            throw new ToolException("developer removal did not verify; inspect list_dev_plugins");
+                            throw new ToolException("developer removal did not verify; inspect dev_plugin_query(action=list)");
                     }
                     return new JObject { ["filePath"] = path, ["status"] = "completed", ["stateVerified"] = true,
                         ["lifecycleAttempted"] = Volatile.Read(ref attempted) != 0, ["lifecycleCompleted"] = true,

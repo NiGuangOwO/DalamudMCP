@@ -48,7 +48,7 @@ internal static class Program
     /// removed; the count assertions below exist to catch an accidental drop during
     /// registration refactors, not to pin the feature set.
     /// </summary>
-    private const int ExpectedTools = 205;
+    private const int ExpectedTools = 104;
 
     private static int checks;
     private static int failures;
@@ -928,16 +928,16 @@ internal static class Program
         Check($"all {ExpectedTools} tools were registered", toolNames.Count == ExpectedTools, $"found {toolNames.Count}");
         Check("tool names are unique", toolNames.Distinct(StringComparer.Ordinal).Count() == toolNames.Count);
         Check("registry exposes get_conditions", toolNames.Contains("get_conditions"));
-        Check("registry exposes read_memory", toolNames.Contains("read_memory"));
-        Check("registry exposes query_events", toolNames.Contains("query_events"));
-        Check("registry exposes call_plugin_ipc", toolNames.Contains("call_plugin_ipc"));
-        foreach (var name in new[] { "add_plugin_repository", "remove_plugin_repository", "set_plugin_repository_enabled", "refresh_plugin_repositories", "install_plugin", "uninstall_plugin",
-            "move_and_wait", "reload_dev_plugin", "execute_action", "set_dev_plugin_settings", "unload_dev_plugin", "remove_dev_plugin", "disable_repository_plugin", "move_inventory_item_to_armoury", "invoke_addon_action",
-            "reset_striking_dummy_enmity", "move_local_clients_and_wait" })
+        Check("registry exposes memory_read", toolNames.Contains("memory_read"));
+        Check("registry exposes events", toolNames.Contains("events"));
+        Check("registry exposes plugin_ipc", toolNames.Contains("plugin_ipc"));
+        foreach (var name in new[] { "plugin_installer_manage",
+            "move_and_wait", "dev_plugin_control", "execute_action", "move_inventory_item_to_armoury", "invoke_addon_action",
+            "reset_striking_dummy_enmity", "move_local_clients_and_wait", "addon_window", "addon_probe_control", "duty_finder_control", "addon_dropdown_control", "imgui_input", "nav_move", "character_control", "plugin_ipc" })
             Check(name + " is classified as mutating", Equals(Prop(tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), name)), "Mutating"), true));
-        foreach (var name in new[] { "list_plugin_repositories", "list_available_plugins", "get_plugin_operation",
-            "get_combat_snapshot", "sample_combat_frames", "analyze_combat_recording", "combat_recording_wait", "list_dev_plugins", "get_armoury_inventory", "read_addon_model", "list_addon_actions",
-            "convert_map_coordinates", "get_map_flags", "find_nearest_aetheryte", "get_character_tethers", "get_item_stat_breakdown", "list_local_clients" })
+        foreach (var name in new[] { "plugin_installer_query",
+            "combat_frames", "combat_recording_query", "dev_plugin_query", "get_armoury_inventory", "read_addon_model", "list_addon_actions",
+            "map_query", "get_character_tethers", "get_item_stat_breakdown", "list_local_clients", "plugin_bridge_query", "duty_finder_query", "addon_probe_dump", "addon_node_probe", "imgui_query", "imgui_frame", "game_data", "lookup_game_entity", "memory_read", "memory_inspect", "events", "event_config", "get_player_info", "get_quests", "get_world_state" })
             Check(name + " is read-only", Equals(Prop(tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), name)), "Mutating"), false));
         var holdingsTool = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "search_item_holdings"));
         Check("item holdings query is read-only", Equals(Prop(holdingsTool, "Mutating"), false));
@@ -951,25 +951,23 @@ internal static class Program
         Check("map snapshot query is read-only", Equals(Prop(mapQuery, "Mutating"), false));
         var dropQuery = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "get_addon_dropdown"));
         Check("dropdown option query is read-only", Equals(Prop(dropQuery, "Mutating"), false));
-        var dropSelect = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "select_addon_dropdown_item"));
-        Check("dropdown selection is classified as mutating", Equals(Prop(dropSelect, "Mutating"), true));
-        var dropOpen = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "set_addon_dropdown_open"));
-        Check("dropdown open state is classified as mutating", Equals(Prop(dropOpen, "Mutating"), true));
+        var dropControl = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "addon_dropdown_control"));
+        Check("dropdown control is classified as mutating", Equals(Prop(dropControl, "Mutating"), true));
         var rowQuery = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "get_addon_list_row"));
         Check("list row query is read-only", Equals(Prop(rowQuery, "Mutating"), false));
         var rowActivate = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "activate_addon_list_row"));
         Check("list row activation is classified as mutating", Equals(Prop(rowActivate, "Mutating"), true));
         var numericTool = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "set_addon_numeric_input"));
         Check("native numeric editing is classified as mutating", Equals(Prop(numericTool, "Mutating"), true));
-        var ipcTool = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "call_plugin_ipc"));
+        var ipcTool = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "plugin_ipc"));
         Check("IPC invocation is classified as mutating", Equals(Prop(ipcTool, "Mutating"), true));
         var windowTool = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "set_game_window_state"));
         Check("game window control is classified as mutating", Equals(Prop(windowTool, "Mutating"), true));
         var combatTool = tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), "combat_recording_configure"));
         Check("combat hook configuration is classified as mutating", Equals(Prop(combatTool, "Mutating"), true));
-        foreach (var name in new[] { "network_capture_start", "network_capture_stop", "network_opcode_refresh" })
+        foreach (var name in new[] { "network_capture_control" })
             Check(name + " is classified as mutating", Equals(Prop(tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), name)), "Mutating"), true));
-        foreach (var name in new[] { "network_capture_status", "network_capture_list", "network_capture_read", "network_capture_decode", "network_capture_compare", "network_opcode_lookup", "network_packet_schema", "network_capture_parse", "network_packet_schema_check_updates" })
+        foreach (var name in new[] { "network_capture_inspect", "network_reference" })
             Check(name + " is read-only", Equals(Prop(tools!.Cast<object>().Single(t => Equals(Prop(t, "Name"), name)), "Mutating"), false));
         Check("Plugin.ToolCount agrees with the registry", Equals(Prop(plugin, "ToolCount"), toolNames.Count));
 
@@ -1032,28 +1030,28 @@ internal static class Program
             var compactListText = await ListAllToolsAsync(http, baseUrl, compactSession).ConfigureAwait(false);
             var compactCount = CountToolEntries(compactListText);
             Check("default /mcp session uses compact mode (15 core + 3 meta)", compactCount == 18, $"found {compactCount}");
-            Check("compact mode hides non-core tools like network_capture_parse",
-                !compactListText.Contains("\"name\":\"network_capture_parse\"", StringComparison.Ordinal));
+            Check("compact mode hides non-core tools like network_capture_inspect",
+                !compactListText.Contains("\"name\":\"network_capture_inspect\"", StringComparison.Ordinal));
 
             var compactSearch = await CallAsync(http, baseUrl, compactSession,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 220, method = "tools/call", @params = new {
-                    name = "search_tools", arguments = new { query = "network_capture_parse" } } })).ConfigureAwait(false);
+                    name = "search_tools", arguments = new { query = "network_capture_inspect" } } })).ConfigureAwait(false);
             var (compactSearchPayload, compactSearchError) = UnwrapToolResult(compactSearch);
             Check("search_tools finds hidden tool with inputSchema in compact mode",
                 !compactSearchError && compactSearchPayload is not null &&
-                compactSearchPayload.Contains("network_capture_parse", StringComparison.Ordinal) &&
+                compactSearchPayload.Contains("network_capture_inspect", StringComparison.Ordinal) &&
                 compactSearchPayload.Contains("inputSchema", StringComparison.Ordinal),
                 FirstLine(compactSearchPayload));
 
             var compactInvokeRead = await CallAsync(http, baseUrl, compactSession,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 221, method = "tools/call", @params = new {
-                    name = "invoke_tool", arguments = new { name = "network_capture_status", arguments = new { } } } })).ConfigureAwait(false);
+                    name = "invoke_tool", arguments = new { name = "network_capture_inspect", arguments = new { action = "status" } } } })).ConfigureAwait(false);
             Check("invoke_tool executes a hidden read-only tool in compact mode", !UnwrapToolResult(compactInvokeRead).IsError);
 
             Set(config, "AllowMutatingTools", false);
             var compactInvokeBlocked = await CallAsync(http, baseUrl, compactSession,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 222, method = "tools/call", @params = new {
-                    name = "invoke_tool", arguments = new { name = "open_addon", arguments = new { addon = "inventory" } } } })).ConfigureAwait(false);
+                    name = "invoke_tool", arguments = new { name = "addon_window", arguments = new { action = "open", addon = "inventory" } } } })).ConfigureAwait(false);
             Check("invoke_tool enforces closed AllowMutatingTools gate", UnwrapToolResult(compactInvokeBlocked).IsError);
             Set(config, "AllowMutatingTools", true);
 
@@ -1063,7 +1061,7 @@ internal static class Program
             var compactAfterEnable = await ListAllToolsAsync(http, baseUrl, compactSession).ConfigureAwait(false);
             Check("manage_toolsets enables network toolset for that session",
                 !UnwrapToolResult(enableNet).IsError &&
-                compactAfterEnable.Contains("\"name\":\"network_capture_parse\"", StringComparison.Ordinal));
+                compactAfterEnable.Contains("\"name\":\"network_capture_inspect\"", StringComparison.Ordinal));
 
             var disableNet = await CallAsync(http, baseUrl, compactSession,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 224, method = "tools/call", @params = new {
@@ -1071,9 +1069,9 @@ internal static class Program
             var compactAfterDisable = await ListAllToolsAsync(http, baseUrl, compactSession).ConfigureAwait(false);
             Check("manage_toolsets disables network toolset for that session",
                 !UnwrapToolResult(disableNet).IsError &&
-                !compactAfterDisable.Contains("\"name\":\"network_capture_parse\"", StringComparison.Ordinal));
+                !compactAfterDisable.Contains("\"name\":\"network_capture_inspect\"", StringComparison.Ordinal));
 
-            // Full-catalog session via /mcp?mode=full for all existing 205-tool checks and schema dumps
+            // Full-catalog session via /mcp?mode=full for all existing consolidated-tool checks and schema dumps
             var (initBody, sessionId) = await InitializeAsync(http, baseUrl, "/mcp?mode=full").ConfigureAwait(false);
             Check("initialize returned a session id", !string.IsNullOrEmpty(sessionId), sessionId ?? "(none)");
             Check("initialize reports serverInfo.name = dalamud-mcp", initBody.Contains("dalamud-mcp", StringComparison.Ordinal));
@@ -1111,7 +1109,7 @@ internal static class Program
             Set(config,"AllowMutatingTools",true);
             var tribalOffline = await CallAsync(http, baseUrl, sessionId,
                 JsonSerializer.Serialize(new {jsonrpc="2.0",id=232,method="tools/call",@params=new {
-                    name="get_tribal_quest_state",arguments=new {} } })).ConfigureAwait(false);
+                    name="get_quests",arguments=new { action = "tribal" } } })).ConfigureAwait(false);
             Check("tribal state refuses logged-out clients before native access", UnwrapToolResult(tribalOffline).IsError);
             Set(config, "AllowMutatingTools", false);
 
@@ -1179,9 +1177,10 @@ internal static class Program
             using (var modelDoc = JsonDocument.Parse(offlineModel.Payload ?? "{}"))
                 Check("structured addon read is available with mutations closed and refuses native access when logged out",
                     !offlineModel.IsError && !modelDoc.RootElement.GetProperty("available").GetBoolean());
-            foreach (var name in new[] { "get_map_flags", "get_character_tethers", "get_item_stat_breakdown" })
+            foreach (var name in new[] { "map_query", "get_character_tethers", "get_item_stat_breakdown" })
             {
-                object arguments = name == "get_item_stat_breakdown" ? new { container="EquippedItems", slot=0, expectedItemId=51778 } : new { };
+                object arguments = name == "get_item_stat_breakdown" ? new { container="EquippedItems", slot=0, expectedItemId=51778 }
+                    : name == "map_query" ? new { action = "flags" } : new { };
                 var reply = UnwrapToolResult(await CallAsync(http, baseUrl, sessionId,
                     JsonSerializer.Serialize(new { jsonrpc="2.0", id=2364, method="tools/call", @params=new { name, arguments } })).ConfigureAwait(false));
                 using var document=JsonDocument.Parse(reply.Payload ?? "{}");
@@ -1193,12 +1192,12 @@ internal static class Program
                 async Task<(string? Payload,bool IsError)> ReadState(string name,object arguments) =>
                     UnwrapToolResult(await CallAsync(http,baseUrl,sessionId,JsonSerializer.Serialize(new {
                         jsonrpc="2.0",id=2365,method="tools/call",@params=new {name,arguments} })).ConfigureAwait(false));
-                var converted=await ReadState("convert_map_coordinates",new {mapId=364,sourceSpace="world",position=new {x=0,z=0}});
+                var converted=await ReadState("map_query",new {action="convert",mapId=364,sourceSpace="world",position=new {x=0,z=0}});
                 using (var doc=JsonDocument.Parse(converted.Payload ?? "{}"))
                     Check("explicit map conversion works offline with mutations closed and leaves height unknown",
                         !converted.IsError && doc.RootElement.GetProperty("texture").GetProperty("x").GetDouble()==1024 &&
                         !doc.RootElement.GetProperty("heightKnown").GetBoolean());
-                var nearest=await ReadState("find_nearest_aetheryte",new {territoryId=129,position=new {x=0,z=0},includeAethernet=true,maxResults=20});
+                var nearest=await ReadState("map_query",new {action="nearest_aetheryte",territoryId=129,position=new {x=0,z=0},includeAethernet=true,maxResults=20});
                 using (var doc=JsonDocument.Parse(nearest.Payload ?? "{}"))
                 {
                     var candidates=doc.RootElement.GetProperty("candidates").EnumerateArray().ToArray();
@@ -1209,7 +1208,7 @@ internal static class Program
                     Check("aetheryte output is sorted by planar distance",
                         candidates.Select(c=>c.GetProperty("distance").GetDouble()).SequenceEqual(candidates.Select(c=>c.GetProperty("distance").GetDouble()).Order()));
                 }
-                var filtered=await ReadState("find_nearest_aetheryte",new {territoryId=129,position=new {x=0,z=0},unlockedOnly=true});
+                var filtered=await ReadState("map_query",new {action="nearest_aetheryte",territoryId=129,position=new {x=0,z=0},unlockedOnly=true});
                 using (var doc=JsonDocument.Parse(filtered.Payload ?? "{}"))
                     Check("unlock filtering stays unavailable without a populated live list",
                         !filtered.IsError && !doc.RootElement.GetProperty("available").GetBoolean());
@@ -1232,8 +1231,8 @@ internal static class Program
             var noEncounter = await CallAsync(http, baseUrl, sessionId,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 2322, method = "tools/call", @params = new
                 {
-                    name = "combat_recording_wait",
-                    arguments = new { encounterId = "00000000000000000000000000000001", phase = "archived", timeoutMs = 0 },
+                    name = "combat_recording_query",
+                    arguments = new { action = "wait", encounterId = "00000000000000000000000000000001", phase = "archived", timeoutMs = 0 },
                 } })).ConfigureAwait(false);
             var (waitPayload, waitError) = UnwrapToolResult(noEncounter);
             using (var state = JsonDocument.Parse(waitPayload ?? "{}"))
@@ -1296,8 +1295,8 @@ internal static class Program
                     addonTextSchema.GetProperty("maxNodeTexts").GetProperty("maximum").GetInt32() == 500 &&
                     addonTextSchema.GetProperty("maxValueTexts").GetProperty("maximum").GetInt32() == 500 &&
                     addonTextSchema.GetProperty("maxTextLength").GetProperty("maximum").GetInt32() == 4096);
-                Check("independent screenshot capture is advertised in tools/list",
-                    toolsList.Any(t => t.GetProperty("name").GetString() == "capture") && toolsList.Any(t => t.GetProperty("name").GetString() == "capture_game_screenshot"));
+                Check("unified capture tool replaces duplicate capture_game_screenshot",
+                    toolsList.Any(t => t.GetProperty("name").GetString() == "capture") && !toolsList.Any(t => t.GetProperty("name").GetString() == "capture_game_screenshot"));
                 var inputTarget = toolsList.Single(t => t.GetProperty("name").GetString() == "input")
                     .GetProperty("inputSchema").GetProperty("properties").GetProperty("target").GetProperty("enum");
                 Check("even with mutations enabled the catalog exposes only plugin input and no game key tools",
@@ -1307,24 +1306,23 @@ internal static class Program
                 Check("native callback advertises a preflight and a bounded payload",
                     callbackTool.GetProperty("inputSchema").GetProperty("properties").GetProperty("dryRun").GetProperty("type").GetString() == "boolean" &&
                     callbackTool.GetProperty("inputSchema").GetProperty("properties").GetProperty("values").GetProperty("maxItems").GetInt32() == 32);
-                foreach (var name in new[] { "get_dev_plugin_state", "wait_for_dev_plugin", "get_agent_guidance", "imgui_metrics", "imgui_window_layout" })
+                foreach (var name in new[] { "dev_plugin_query", "get_agent_guidance", "imgui_query", "imgui_frame" })
                     Check(name + " is advertised as read-only",
                         toolsList.Single(t => t.GetProperty("name").GetString() == name)
                             .GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
-                var layoutSchema = toolsList.Single(t => t.GetProperty("name").GetString() == "imgui_window_layout").GetProperty("inputSchema");
-                Check("ImGui layout requires an exact window ID and bounds draw command output",
-                    layoutSchema.GetProperty("required")[0].GetString() == "windowId" &&
+                var layoutSchema = toolsList.Single(t => t.GetProperty("name").GetString() == "imgui_frame").GetProperty("inputSchema");
+                Check("ImGui frame tool requires action and bounds draw command output",
+                    layoutSchema.GetProperty("required")[0].GetString() == "action" &&
                     layoutSchema.GetProperty("properties").GetProperty("drawCommandLimit").GetProperty("maximum").GetInt32() == 64);
                 Check("ImGui input exposes target guards and bounded key leases",
-                    new[] { "imgui_mouse_click", "imgui_mouse_scroll", "imgui_key_press", "imgui_key", "imgui_text" }.All(name =>
-                        toolsList.Single(t => t.GetProperty("name").GetString() == name).GetProperty("inputSchema")
-                            .GetProperty("properties").TryGetProperty("expectedWindow", out _)) &&
-                    toolsList.Single(t => t.GetProperty("name").GetString() == "imgui_key").GetProperty("inputSchema")
+                    toolsList.Single(t => t.GetProperty("name").GetString() == "imgui_input").GetProperty("inputSchema")
+                        .GetProperty("properties").TryGetProperty("expectedWindow", out _) &&
+                    toolsList.Single(t => t.GetProperty("name").GetString() == "imgui_input").GetProperty("inputSchema")
                         .GetProperty("properties").GetProperty("holdMs").GetProperty("maximum").GetInt32() == 2000);
-                Check("ImGui cancellation is registered behind the mutation gate",
-                    toolsList.Single(t => t.GetProperty("name").GetString() == "imgui_cancel_input")
+                Check("ImGui input is registered behind the mutation gate",
+                    toolsList.Single(t => t.GetProperty("name").GetString() == "imgui_input")
                         .GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean() == false);
-                foreach (var name in new[] { "click_addon_element", "get_addon_node_snapshot", "sample_addon_nodes", "click_addon_when_node_matches" })
+                foreach (var name in new[] { "click_addon_element", "addon_node_probe", "click_addon_when_node_matches" })
                 {
                     var pathSchema = toolsList.Single(t => t.GetProperty("name").GetString() == name)
                         .GetProperty("inputSchema").GetProperty("properties").GetProperty("componentPath");
@@ -1350,7 +1348,7 @@ internal static class Program
                 FirstLine(payload ?? callText));
             var combatStatus = await CallAsync(http, baseUrl, sessionId,
                 JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 200, method = "tools/call",
-                    @params = new { name = "combat_recording_status", arguments = new { } } })).ConfigureAwait(false);
+                    @params = new { name = "combat_recording_query", arguments = new { action = "status" } } })).ConfigureAwait(false);
             var (combatPayload, combatError) = UnwrapToolResult(combatStatus);
             using (var state = JsonDocument.Parse(combatPayload ?? "{}"))
                 Check("combat recording is disabled and unhooked on plugin load", !combatError &&
@@ -1373,7 +1371,7 @@ internal static class Program
             Check("opcode snapshot and MIT notice are embedded in the shipped assembly",
                 pluginAssembly.GetManifestResourceNames().Contains("DalamudMCP.opcodes.min.json") &&
                 pluginAssembly.GetManifestResourceNames().Contains("DalamudMCP.FFXIVOpcodes.LICENSE"));
-            var opcodeLookup = await NetworkCall("network_opcode_lookup", new { opcodes = new[] { 872 } });
+            var opcodeLookup = await NetworkCall("network_reference", new { action = "opcode_lookup", opcodes = new[] { 872 } });
             using (var document = JsonDocument.Parse(opcodeLookup.Payload!))
             {
                 var entries = document.RootElement.GetProperty("entries");
@@ -1384,8 +1382,8 @@ internal static class Program
                     document.RootElement.GetProperty("mapping").GetProperty("versionMatch").GetString() == "unverified");
             }
             Set(config, "AllowMutatingTools", false);
-            var bundledSchema = await NetworkCall("network_packet_schema", new { name = "NpcYell" });
-            var invalidUpdateCheck = await NetworkCall("network_packet_schema_check_updates", new { force = "true" });
+            var bundledSchema = await NetworkCall("network_reference", new { action = "packet_schema", name = "NpcYell" });
+            var invalidUpdateCheck = await NetworkCall("network_reference", new { action = "check_updates", force = "true" });
             Check("online schema check remains read-only with mutation gate closed and validates before HTTP",
                 invalidUpdateCheck.Error && invalidUpdateCheck.Payload?.Contains("force must be a boolean", StringComparison.Ordinal) == true);
             using (var document = JsonDocument.Parse(bundledSchema.Payload!))
@@ -1395,11 +1393,11 @@ internal static class Program
             Check("elpis schemas and upstream license notices are embedded",
                 new[] { "DalamudMCP.elpis-schemas.json", "DalamudMCP.elpis.LICENSE", "DalamudMCP.elpis-FFXIVClientStructs.LICENSE", "DalamudMCP.elpis-opcode-worker.LICENSE" }
                     .All(pluginAssembly.GetManifestResourceNames().Contains));
-            var blockedRefresh = await NetworkCall("network_opcode_refresh", new { });
+            var blockedRefresh = await NetworkCall("network_capture_control", new { action = "refresh_opcodes" });
             Check("opcode refresh is rejected by the closed mutation gate before any HTTP request", blockedRefresh.Error &&
                 blockedRefresh.Payload?.Contains("changes game state and is disabled", StringComparison.Ordinal) == true);
             Set(config, "AllowMutatingTools", true);
-            var networkState = await NetworkCall("network_capture_status", new { });
+            var networkState = await NetworkCall("network_capture_inspect", new { action = "status" });
             using (var document = JsonDocument.Parse(networkState.Payload!))
                 Check("startup network opt-out is honored by the shipped plugin constructor", document.RootElement.GetProperty("startupUpdates").GetProperty("state").GetString() == "disabled");
             using (var document = JsonDocument.Parse(networkState.Payload!))
@@ -1407,9 +1405,9 @@ internal static class Program
                     document.RootElement.GetProperty("capture").ValueKind == JsonValueKind.Null &&
                     !document.RootElement.GetProperty("hooks").GetProperty("sendEnabled").GetBoolean() &&
                     !document.RootElement.GetProperty("hooks").GetProperty("receiveEnabled").GetBoolean());
-            var loggedOutNetwork = await NetworkCall("network_capture_start", new { durationSeconds = 1 });
+            var loggedOutNetwork = await NetworkCall("network_capture_control", new { action = "start", durationSeconds = 1 });
             Check("network capture refuses logout before native setup", loggedOutNetwork.Error && loggedOutNetwork.Payload?.Contains("logged-in", StringComparison.Ordinal) == true);
-            var invalidNetwork = await NetworkCall("network_capture_start", new { durationSeconds = 121 });
+            var invalidNetwork = await NetworkCall("network_capture_control", new { action = "start", durationSeconds = 121 });
             Check("network duration validated before client access", invalidNetwork.Error && invalidNetwork.Payload?.Contains("durationSeconds", StringComparison.Ordinal) == true);
             var networkInstance = pluginType.GetField("networkPackets", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(plugin)!;
             var networkCaptureField = networkInstance.GetType().GetField("capture", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -1423,37 +1421,37 @@ internal static class Program
             networkCaptureField.SetValue(networkInstance, testCapture);
             try
             {
-                var listedNetwork = await NetworkCall("network_capture_list", new { sessionId = testSession, count = 1 });
+                var listedNetwork = await NetworkCall("network_capture_inspect", new { action = "list", sessionId = testSession, count = 1 });
                 using (var document = JsonDocument.Parse(listedNetwork.Payload!))
                     Check("network metadata paging preserves cursor without draining", !listedNetwork.Error && document.RootElement.GetProperty("lastId").GetInt32() == 1 && document.RootElement.GetProperty("hasMore").GetBoolean());
-                var filteredNetwork = await NetworkCall("network_capture_list", new { sessionId = testSession, direction = "receive" });
+                var filteredNetwork = await NetworkCall("network_capture_inspect", new { action = "list", sessionId = testSession, direction = "receive" });
                 using (var document = JsonDocument.Parse(filteredNetwork.Payload!))
                     Check("network list applies direction filter", !filteredNetwork.Error && document.RootElement.GetProperty("count").GetInt32() == 0);
-                var bytesNetwork = await NetworkCall("network_capture_read", new { sessionId = testSession, packetId = 1, offset = 1, count = 2 });
+                var bytesNetwork = await NetworkCall("network_capture_inspect", new { action = "read", sessionId = testSession, packetId = 1, offset = 1, count = 2 });
                 Check("network read serves exact owned byte range", !bytesNetwork.Error && ReadString(bytesNetwork.Payload, "hex") == "0203");
-                var decodedNetwork = await NetworkCall("network_capture_decode", new { sessionId = testSession, packetId = 1,
+                var decodedNetwork = await NetworkCall("network_capture_inspect", new { action = "decode", sessionId = testSession, packetId = 1,
                     fields = new[] { new { name = "test", type = "u16", offset = 1 } } });
                 using (var document = JsonDocument.Parse(decodedNetwork.Payload!))
                     Check("network decoder is wired to captured bytes", !decodedNetwork.Error && document.RootElement.GetProperty("fields")[0].GetProperty("value").GetInt32() == 770);
-                var differenceNetwork = await NetworkCall("network_capture_compare", new { sessionId = testSession, leftPacketId = 1, rightPacketId = 2 });
+                var differenceNetwork = await NetworkCall("network_capture_inspect", new { action = "compare", sessionId = testSession, leftPacketId = 1, rightPacketId = 2 });
                 using (var document = JsonDocument.Parse(differenceNetwork.Payload!))
                     Check("network comparison is wired to two retained packets", !differenceNetwork.Error && document.RootElement.GetProperty("differences")[0].GetProperty("offset").GetInt32() == 2);
-                var staleNetwork = await NetworkCall("network_capture_read", new { sessionId = "stale", packetId = 1 });
+                var staleNetwork = await NetworkCall("network_capture_inspect", new { action = "read", sessionId = "stale", packetId = 1 });
                 Check("network packet ids cannot cross session identity", staleNetwork.Error && staleNetwork.Payload?.Contains("Unknown/replaced", StringComparison.Ordinal) == true);
-                var duplicateNetwork = await NetworkCall("network_capture_start", new { });
+                var duplicateNetwork = await NetworkCall("network_capture_control", new { action = "start" });
                 Check("active network capture cannot be silently replaced", duplicateNetwork.Error && duplicateNetwork.Payload?.Contains("capture is active", StringComparison.Ordinal) == true);
                 Set(config, "AllowMutatingTools", false);
-                var blockedNetwork = await NetworkCall("network_capture_start", new { });
+                var blockedNetwork = await NetworkCall("network_capture_control", new { action = "start" });
                 Check("closed mutation gate refuses native network capture", blockedNetwork.Error && blockedNetwork.Payload?.Contains("changes game state and is disabled", StringComparison.Ordinal) == true);
                 var networkWatch = frameworkUpdates.Single(d => d.Method.Name == "Watch" && d.Method.DeclaringType?.Name == "NetworkPacketTools");
                 networkWatch.DynamicInvoke(services[Array.FindIndex(parameters, p => p.ParameterType.Name == "IFramework")]);
-                var stoppedNetwork = await NetworkCall("network_capture_status", new { });
+                var stoppedNetwork = await NetworkCall("network_capture_inspect", new { action = "status" });
                 using (var document = JsonDocument.Parse(stoppedNetwork.Payload!))
                     Check("mutation gate closure stops active network session", !stoppedNetwork.Error && document.RootElement.GetProperty("capture").GetProperty("stopReason").GetString() == "mutation_gate_closed");
-                var retainedNetwork = await NetworkCall("network_capture_read", new { sessionId = testSession, packetId = 1 });
+                var retainedNetwork = await NetworkCall("network_capture_inspect", new { action = "read", sessionId = testSession, packetId = 1 });
                 Check("copied packets remain readable while mutation access is closed", !retainedNetwork.Error && ReadString(retainedNetwork.Payload, "hex") == "01020304");
                 Set(config, "AllowMutatingTools", true);
-                var stopAgain = await NetworkCall("network_capture_stop", new { sessionId = testSession });
+                var stopAgain = await NetworkCall("network_capture_control", new { action = "stop", sessionId = testSession });
                 Check("stopping an ended network capture remains idempotent", !stopAgain.Error);
             }
             finally { Set(config, "AllowMutatingTools", true); networkCaptureField.SetValue(networkInstance, null); }
@@ -1462,19 +1460,19 @@ internal static class Program
             // inert services too - a second handler exercising a different service.
             var moduleText = await CallAsync(
                 http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"get_module_info\",\"arguments\":{}}}").ConfigureAwait(false);
+                "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_inspect\",\"arguments\":{\"action\":\"module_info\"}}}").ConfigureAwait(false);
             var (modulePayload, moduleError) = UnwrapToolResult(moduleText);
             Check("tools/call get_module_info did not error", !moduleError, FirstLine(modulePayload ?? moduleText));
             // Regression: unresolved FCS pointers must be rejected before the hook engine
             // can dereference them. The offline host intentionally has no game addresses.
             var probeText = await CallAsync(http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\",\"params\":{\"name\":\"probe_callback_enable\",\"arguments\":{}}}").ConfigureAwait(false);
+                "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\",\"params\":{\"name\":\"addon_probe_control\",\"arguments\":{\"probe\":\"callback\",\"action\":\"enable\"}}}").ConfigureAwait(false);
             var (probePayload, probeError) = UnwrapToolResult(probeText);
             Check("callback probe safely rejects an unresolved function pointer",
                 probeError && probePayload?.Contains("not executable", StringComparison.Ordinal) == true,
                 FirstLine(probePayload ?? probeText));
             var sampleText = await CallAsync(http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"tools/call\",\"params\":{\"name\":\"sample_addon_nodes\",\"arguments\":{\"addon\":\"Hummer\",\"nodeIds\":[],\"frames\":180}}}").ConfigureAwait(false);
+                "{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"tools/call\",\"params\":{\"name\":\"addon_node_probe\",\"arguments\":{\"action\":\"sample\",\"addon\":\"Hummer\",\"nodeIds\":[],\"frames\":180}}}").ConfigureAwait(false);
             var (samplePayload, sampleError) = UnwrapToolResult(sampleText);
             Check("addon sampler rejects an empty node selection before subscribing",
                 sampleError && samplePayload?.Contains("nodeIds", StringComparison.Ordinal) == true,
@@ -1493,7 +1491,7 @@ internal static class Program
             {
                 Set(config, "AllowMutatingTools", allowMutating);
                 var removedScreenshot = await CallAsync(http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":111,\"method\":\"tools/call\",\"params\":{\"name\":\"capture_game_screenshot\",\"arguments\":{\"maxDimension\":0}}}").ConfigureAwait(false);
+                    "{\"jsonrpc\":\"2.0\",\"id\":111,\"method\":\"tools/call\",\"params\":{\"name\":\"capture\",\"arguments\":{\"maxDimension\":0}}}").ConfigureAwait(false);
                 var (removedPayload, removedError) = UnwrapToolResult(removedScreenshot);
                 Check($"screenshot arguments validate before GPU access with mutation gate {allowMutating}",
                     removedError && removedPayload?.Contains("maxDimension", StringComparison.OrdinalIgnoreCase) == true);
@@ -1545,7 +1543,7 @@ internal static class Program
                 Check("combat recording respects the live mutation gate", blockedCombatError &&
                     blockedCombatPayload?.Contains("disabled", StringComparison.OrdinalIgnoreCase) == true);
                 var disabledIpc = await CallAsync(http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":108,\"method\":\"tools/call\",\"params\":{\"name\":\"call_plugin_ipc\",\"arguments\":{\"pluginName\":\"test\",\"methodName\":\"test\"}}}").ConfigureAwait(false);
+                    "{\"jsonrpc\":\"2.0\",\"id\":108,\"method\":\"tools/call\",\"params\":{\"name\":\"plugin_ipc\",\"arguments\":{\"action\":\"call\",\"pluginName\":\"test\",\"methodName\":\"test\"}}}").ConfigureAwait(false);
                 var (disabledPayload, disabledError) = UnwrapToolResult(disabledIpc);
                 Check("closed mutation gate refuses IPC before endpoint lookup",
                     disabledError && disabledPayload?.Contains("changes game state and is disabled", StringComparison.Ordinal) == true);
@@ -1597,7 +1595,7 @@ internal static class Program
             {
                 var eventReply = await CallAsync(http, baseUrl, sessionId,
                     JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 120 + i, method = "tools/call",
-                        @params = new { name = "events_wait", arguments = new { afterId = eventCursor, count = 1, timeoutMs = 10, types = new[] { "audit_cursor" } } } })).ConfigureAwait(false);
+                        @params = new { name = "events", arguments = new { action = "wait", afterId = eventCursor, count = 1, timeoutMs = 10, types = new[] { "audit_cursor" } } } })).ConfigureAwait(false);
                 var (eventPayload, eventError) = UnwrapToolResult(eventReply);
                 using var eventJson = JsonDocument.Parse(eventPayload!);
                 var data = eventJson.RootElement;
@@ -1616,13 +1614,13 @@ internal static class Program
             // enforced rather than just advertised. Neither needs real game data: they are exactly
             // the cases that failed WITH the inert services this test still uses for them.
             var (framePayload, frameError) = UnwrapToolResult(await CallAsync(http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"get_combat_snapshot\",\"arguments\":{}}}").ConfigureAwait(false));
+                "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"combat_frames\",\"arguments\":{\"action\":\"snapshot\"}}}").ConfigureAwait(false));
             Check("get_combat_snapshot reports logged-out state without touching native addresses", !frameError &&
                 ReadBool(framePayload, "available") == false && ReadString(framePayload, "reason") == "not_logged_in",
                 FirstLine(framePayload ?? ""));
             var tableText = await CallAsync(
                 http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"get_object_table_info\",\"arguments\":{}}}").ConfigureAwait(false);
+                "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"get_world_state\",\"arguments\":{\"section\":\"object_table_info\"}}}").ConfigureAwait(false);
             var (tablePayload, tableError) = UnwrapToolResult(tableText);
             Check("get_object_table_info reports the resolver failure instead of throwing",
                 !tableError, FirstLine(tablePayload ?? tableText));
@@ -1664,7 +1662,7 @@ internal static class Program
 
                 var readText = await CallAsync(
                     http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"read_memory\",\"arguments\":{\"address\":" +
+                    "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_read\",\"arguments\":{\"action\":\"address\",\"address\":" +
                     JsonSerializer.Serialize(realAddress) + ",\"format\":\"hexdump\",\"length\":8}}}").ConfigureAwait(false);
                 var (readPayload, readError) = UnwrapToolResult(readText);
                 Check("read_memory reads a real address without error", !readError, FirstLine(readPayload ?? readText));
@@ -1677,7 +1675,7 @@ internal static class Program
 
                 var regionText = await CallAsync(
                     http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"query_memory_region\",\"arguments\":{\"address\":" +
+                    "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_inspect\",\"arguments\":{\"action\":\"region\",\"address\":" +
                     JsonSerializer.Serialize(realAddress) + "}}}").ConfigureAwait(false);
                 var (regionPayload, regionError) = UnwrapToolResult(regionText);
                 Check("query_memory_region describes a real address", !regionError, FirstLine(regionPayload ?? regionText));
@@ -1695,7 +1693,7 @@ internal static class Program
                 // the evidence.
                 var wildText = await CallAsync(
                     http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"read_memory\",\"arguments\":{\"address\":\"0x1\"}}}").ConfigureAwait(false);
+                    "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_read\",\"arguments\":{\"action\":\"address\",\"address\":\"0x1\"}}}").ConfigureAwait(false);
                 var (wildPayload, wildError) = UnwrapToolResult(wildText);
                 Check("reading an unmapped address is refused, not fatal",
                     wildError && ClassifyToolError(wildPayload) != "escaped exception",
@@ -1714,7 +1712,7 @@ internal static class Program
                     var chainAddress = "0x" + selfPointer.ToInt64().ToString("X");
                     var chainText = await CallAsync(
                         http, baseUrl, sessionId,
-                        "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"tools/call\",\"params\":{\"name\":\"read_pointer_chain\",\"arguments\":{\"address\":" +
+                        "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_read\",\"arguments\":{\"action\":\"pointer_chain\",\"address\":" +
                         JsonSerializer.Serialize(chainAddress) +
                         ",\"offsets\":[0],\"valueFormat\":\"hexdump\"}}}").ConfigureAwait(false);
                     var (chainPayload, chainError) = UnwrapToolResult(chainText);
@@ -1733,7 +1731,7 @@ internal static class Program
                         IntPtr.Add(pinned.AddrOfPinnedObject(), -0x10));
                     var hexText = await CallAsync(
                         http, baseUrl, sessionId,
-                        "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"tools/call\",\"params\":{\"name\":\"read_pointer_chain\",\"arguments\":{\"address\":" +
+                        "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_read\",\"arguments\":{\"action\":\"pointer_chain\",\"address\":" +
                         JsonSerializer.Serialize(chainAddress) +
                         ",\"offsets\":[\"0x10\"],\"valueFormat\":\"hexdump\"}}}").ConfigureAwait(false);
                     var (hexPayload, hexError) = UnwrapToolResult(hexText);
@@ -1772,7 +1770,7 @@ internal static class Program
             {
                 var itemText = await CallAsync(
                     http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"get_item\",\"arguments\":{\"itemId\":1}}}").ConfigureAwait(false);
+                    "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_game_entity\",\"arguments\":{\"kind\":\"item\",\"id\":1}}}").ConfigureAwait(false);
                 var (itemPayload, itemError) = UnwrapToolResult(itemText);
                 Check("get_item(1) did not error", !itemError, FirstLine(itemPayload ?? itemText));
                 Check("get_item(1) returned the real CN item name",
@@ -1781,7 +1779,7 @@ internal static class Program
 
                 var sheetsText = await CallAsync(
                     http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"list_game_data_sheets\",\"arguments\":{\"filter\":\"Item\",\"max\":5}}}").ConfigureAwait(false);
+                    "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"game_data\",\"arguments\":{\"action\":\"list_sheets\",\"filter\":\"Item\",\"max\":5}}}").ConfigureAwait(false);
                 var (sheetsPayload, sheetsError) = UnwrapToolResult(sheetsText);
                 Check("list_game_data_sheets did not error", !sheetsError, FirstLine(sheetsPayload ?? sheetsText));
                 // With the inert proxy this tool threw a raw NullReferenceException on the null
@@ -1793,7 +1791,7 @@ internal static class Program
 
                 var searchText = await CallAsync(
                     http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"get_action\",\"arguments\":{\"actionId\":1}}}").ConfigureAwait(false);
+                    "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_game_entity\",\"arguments\":{\"kind\":\"action\",\"id\":1}}}").ConfigureAwait(false);
                 var (searchPayload, searchError) = UnwrapToolResult(searchText);
                 Check("get_action(1) did not error", !searchError, FirstLine(searchPayload ?? searchText));
 
@@ -1802,7 +1800,7 @@ internal static class Program
                 // validation runs before the data layer.
                 var unknownText = await CallAsync(
                     http, baseUrl, sessionId,
-                    "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"get_game_data_sheet_info\",\"arguments\":{\"sheet\":\"DefinitelyNotASheet\"}}}").ConfigureAwait(false);
+                    "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"game_data\",\"arguments\":{\"action\":\"sheet_info\",\"sheet\":\"DefinitelyNotASheet\"}}}").ConfigureAwait(false);
                 var (unknownPayload, unknownError) = UnwrapToolResult(unknownText);
                 Check("an unknown sheet is refused with a phrased error",
                     unknownError && unknownPayload is not null &&
@@ -1856,8 +1854,6 @@ internal static class Program
                     string text;
                     try
                     {
-                        // Exercise the real mutation refusal without issuing public HTTP in the offline sweep.
-                        if (toolName == "network_opcode_refresh") Set(config, "AllowMutatingTools", false);
                         text = await CallAsync(sweepHttp, baseUrl, sessionId, request).ConfigureAwait(false);
                     }
                     catch (Exception ex)
@@ -1865,7 +1861,6 @@ internal static class Program
                         noAnswer.Add($"{toolName} ({ex.GetType().Name})");
                         continue;
                     }
-                    finally { if (toolName == "network_opcode_refresh") Set(config, "AllowMutatingTools", true); }
 
                     var (toolPayload, toolIsError) = UnwrapToolResult(text);
                     if (toolPayload is null && !toolIsError)
@@ -1934,9 +1929,7 @@ internal static class Program
             {
                 var sheetTools = new[]
                 {
-                    "get_item", "get_action", "get_status", "get_territory", "get_class_job",
-                    "list_game_data_sheets", "get_game_data_row", "get_game_data_sheet_info",
-                    "search_game_data", "get_client_state",
+                    "lookup_game_entity", "game_data", "get_client_state",
                 };
                 var sheetFailures = errorKinds
                     .Where(pair => pair.Key == "escaped exception")
@@ -2033,7 +2026,7 @@ internal static class Program
             // sweep above already called this tool with {} arguments, so a regression would show up
             // in the baseline itself before a single patch is sent.
             var eventConfigReply = await CallAsync(http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tools/call\",\"params\":{\"name\":\"get_event_config\",\"arguments\":{}}}")
+                "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tools/call\",\"params\":{\"name\":\"event_config\",\"arguments\":{\"action\":\"get\"}}}")
                 .ConfigureAwait(false);
             var (eventConfigPayload, eventConfigError) = UnwrapToolResult(eventConfigReply);
             var baselinePlayers = eventConfigPayload is null
@@ -2053,7 +2046,7 @@ internal static class Program
             {
                 var patched = await CallAsync(http, baseUrl, sessionId,
                     "{\"jsonrpc\":\"2.0\",\"id\":" + (41 + i) + ",\"method\":\"tools/call\",\"params\":{\"name\":" +
-                    "\"configure_event_collection\",\"arguments\":{\"throttleMs\":600}}}").ConfigureAwait(false);
+                    "\"event_config\",\"arguments\":{\"action\":\"configure\",\"throttleMs\":600}}}").ConfigureAwait(false);
                 var (patchedPayload, patchedError) = UnwrapToolResult(patched);
                 if (patchedError || patchedPayload is null)
                 {
@@ -2072,8 +2065,8 @@ internal static class Program
             // ...and an explicit array must still land verbatim, so the Replace fix has not
             // broken the ability to actually change the list.
             var explicitReply = await CallAsync(http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\",\"params\":{\"name\":\"configure_event_collection\"," +
-                "\"arguments\":{\"playerStats\":[\"hp\",\"position\"]}}}").ConfigureAwait(false);
+                "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\",\"params\":{\"name\":\"event_config\"," +
+                "\"arguments\":{\"action\":\"configure\",\"playerStats\":[\"hp\",\"position\"]}}}").ConfigureAwait(false);
             var (explicitPayload, explicitError) = UnwrapToolResult(explicitReply);
             var explicitPlayers = explicitPayload is null
                 ? null
@@ -2087,8 +2080,8 @@ internal static class Program
             // The strict validator still runs on the patched object, so a bad value is still
             // refused in words rather than silently clamped or appended.
             var rejectedReply = await CallAsync(http, baseUrl, sessionId,
-                "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"tools/call\",\"params\":{\"name\":\"configure_event_collection\"," +
-                "\"arguments\":{\"objectRange\":9999}}}").ConfigureAwait(false);
+                "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"tools/call\",\"params\":{\"name\":\"event_config\"," +
+                "\"arguments\":{\"action\":\"configure\",\"objectRange\":9999}}}").ConfigureAwait(false);
             var (rejectedPayload, rejectedError) = UnwrapToolResult(rejectedReply);
             Check("an out-of-range event config value is still refused with its reason",
                 rejectedError && rejectedPayload is not null &&

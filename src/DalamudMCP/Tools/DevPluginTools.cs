@@ -23,31 +23,56 @@ internal static partial class DevPluginTools
 
     public static void Register(ToolRegistry registry, GameServices svc)
     {
-        RegisterManagement(registry, svc);
-        registry.Add("get_dev_plugin_state", "Inspect a local development plugin",
-            "Inspect a local dev plugin by exact DLL path: registration, lifecycle state, autoReload, file/loaded MVID, and buildMatches.",
-            Json.Schema(("filePath", "string", "Absolute path to the local plugin DLL.", true)),
-            args => Inspect(svc, args));
-        registry.AddAsync("wait_for_dev_plugin", "Wait for a development plugin build",
-            "Read-only build barrier: waits until the registered dev plugin loads the pinned DLL MVID and stays loaded for 750ms. Use when autoReload=true; MCP host reload disconnects this call.",
-            Json.Schema(("filePath", "string", "Absolute path to the local plugin DLL.", true),
-                ("expectedBuildMvid", "string", "Optional exact MVID guard from the finished DLL; otherwise pins its MVID at request start.", false),
-                ("buildWaitMs", "integer", "Read-only wait, 1000-30000ms (default 15000).", false)),
-            args => Wait(svc, args));
-        registry.AddAsync("load_dev_plugin", "Register and load a local development plugin",
-            "Register/load a local dev DLL, verify its MVID for 750ms, and save enabled preference (preserving startOnBoot). Omitted autoReload preserves existing settings; new registrations default true. Disable any enabled same-name online plugin first.",
-            Json.Schema(
-                ("filePath", "string", "Absolute path to a local plugin DLL with a sibling JSON manifest.", true),
-                ("autoReload", "boolean", "Explicitly change auto-reload; omitted preserves existing settings, new registrations default true.", false),
-                ("buildWaitMs", "integer", "Wait for the matching loaded build, 1000-30000ms (default 15000).", false)),
-            args => Load(svc, args), mutating: true);
-        registry.AddAsync("reload_dev_plugin", "Reload one registered development plugin",
-            "Reload a loaded dev plugin by exact DLL path and verify a new assembly instance matching the DLL MVID for 750ms (refuses MCP host).",
-            Json.Schema(
-                ("filePath", "string", "Exact absolute DLL path of a loaded development plugin.", true),
-                ("expectedBuildMvid", "string", "Optional exact finished DLL MVID.", false),
-                ("buildWaitMs", "integer", "Reload and verification budget, 1000-30000ms (default 15000).", false)),
-            args => Reload(svc, args), mutating: true);
+        registry.AddAsync("dev_plugin_query", "List, inspect, or wait for dev plugins",
+            "List dev plugins/explicit DLL locations (list), inspect one DLL state/MVID (state), or wait read-only for a pinned DLL MVID to stay loaded 750ms (wait; use when autoReload=true).",
+            Json.SchemaWithEnum("action", new[] { "list", "state", "wait" }, "Query operation.", true,
+                ("query", "string", "Name/path substring for list (max 128).", false),
+                ("cursor", "integer", "Offset for list (default 0).", false),
+                ("limit", "integer", "Page size 1-100 for list (default 50).", false),
+                ("filePath", "string", "Exact absolute local DLL path (state/wait).", false),
+                ("expectedBuildMvid", "string", "Optional exact MVID guard (wait).", false),
+                ("buildWaitMs", "integer", "Wait budget 1000-30000ms (default 15000).", false)),
+            async args =>
+            {
+                var action = args.Value<string>("action");
+                return action switch
+                {
+                    "list" => await svc.Framework.RunOnFrameworkThread<object?>(() => ListDevelopment(Manager(), Configuration(), args)).ConfigureAwait(false),
+                    "state" => await StateAsync(svc, args).ConfigureAwait(false),
+                    "wait" => await Wait(svc, args).ConfigureAwait(false),
+                    _ => throw new ToolException("action must be one of: list, state, wait"),
+                };
+            });
+
+        registry.AddAsync("dev_plugin_control", "Load, reload, configure, unload, or remove dev plugin",
+            "Load/register a local DLL (omitted autoReload preserves existing settings, new default true), reload, update startOnBoot/autoReload/notifyForErrors, unload, or remove explicit DLL registration (refuses MCP host; disable same-name online plugin first).",
+            Json.SchemaWithEnum("action", new[] { "load", "reload", "set_settings", "unload", "remove" }, "Control operation.", true,
+                ("filePath", "string", "Exact absolute local DLL path.", true),
+                ("autoReload", "boolean", "Reload on DLL changes (load/set_settings).", false),
+                ("startOnBoot", "boolean", "Load at Dalamud startup (set_settings).", false),
+                ("notifyForErrors", "boolean", "Notify on plugin errors (set_settings).", false),
+                ("expectedBuildMvid", "string", "Optional exact MVID guard (reload).", false),
+                ("buildWaitMs", "integer", "Load/reload wait 1000-30000ms (default 15000).", false),
+                ("timeoutMs", "integer", "Unload/remove wait 1000-30000ms (default 15000).", false)),
+            async args =>
+            {
+                var action = args.Value<string>("action");
+                return action switch
+                {
+                    "load" => await Load(svc, args).ConfigureAwait(false),
+                    "reload" => await Reload(svc, args).ConfigureAwait(false),
+                    "set_settings" => await svc.Framework.RunOnFrameworkThread<object?>(() => SetDevelopmentSettings(svc, args)).ConfigureAwait(false),
+                    "unload" => await StopDevelopment(svc, args, remove: false).ConfigureAwait(false),
+                    "remove" => await StopDevelopment(svc, args, remove: true).ConfigureAwait(false),
+                    _ => throw new ToolException("action must be one of: load, reload, set_settings, unload, remove"),
+                };
+            }, mutating: true);
+    }
+
+    private static async Task<object?> StateAsync(GameServices svc, JObject args)
+    {
+        _ = DllPath(args);
+        return await svc.Framework.RunOnFrameworkThread<object?>(() => Inspect(svc, args)).ConfigureAwait(false);
     }
 
     private static object Service(Assembly assembly, string name)
@@ -461,7 +486,7 @@ internal static partial class DevPluginTools
                 throw new ToolException("another development plugin with this internal name is registered at a different path");
             if (Property(plugin, "IsLoaded") is not false || Property(plugin, "State")?.ToString() is not "Unloaded" ||
                 Property(plugin, "IsWantedByAnyProfile") is not false)
-                throw new ToolException("same-name repository plugin is enabled or not safely unloaded; discover it with plugin_list, use disable_repository_plugin with its exact internalName/expectedVersion, poll get_plugin_operation and verify its unloaded state before loading the local DLL");
+                throw new ToolException("same-name repository plugin is enabled or not safely unloaded; discover it with plugin_list, use plugin_installer_manage(action=disable) with its exact internalName/expectedVersion, poll plugin_installer_query(action=operation) and verify its unloaded state before loading the local DLL");
         }
     }
 }

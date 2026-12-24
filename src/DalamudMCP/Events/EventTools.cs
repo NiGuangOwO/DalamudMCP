@@ -16,22 +16,29 @@ internal static class EventTools
 {
     public static void Register(ToolRegistry registry, GameServices svc, EventHub hub)
     {
-        registry.Add(
-            "query_events",
-            "Query events",
-            "Query recent game events (newest first): hp/mp/gp/job/move/target/combat/map/mount/duty/fate/nearby changes.",
-            Json.Schema(
+        registry.AddAsync(
+            "events",
+            "Query or wait for game events",
+            "Query recent game events newest-first (query) or wait until a matching event newer than afterId arrives oldest-first (wait).",
+            Json.SchemaWithEnum("action", new[] { "query", "wait" }, "Event operation.", true,
                 ("types", "array of string", "Event type filter.", false),
-                ("count", "integer", "Max 1-500 (default 50).", false),
-                ("since", "integer", "Min Unix ms timestamp.", false),
-                ("before", "integer", "Max Unix ms timestamp.", false)),
-            args => Query(hub, args));
+                ("count", "integer", "Max 1-500 (default 50 query / 100 wait).", false),
+                ("since", "integer", "Min Unix ms timestamp (query).", false),
+                ("before", "integer", "Max Unix ms timestamp (query).", false),
+                ("afterId", "integer", "Cursor for wait (default: latest).", false),
+                ("timeoutMs", "integer", "Timeout 1-30000ms for wait (default 10000).", false)),
+            async args => args.Value<string>("action") switch
+            {
+                "query" => Query(hub, args),
+                "wait" => await Wait(hub, args).ConfigureAwait(false),
+                _ => throw new ToolException("action must be one of: query, wait"),
+            });
 
         registry.Add(
-            "configure_event_collection",
-            "Configure event collection",
-            "Update which game event categories, scan ranges, and throttle interval the event collector records.",
-            Json.Schema(
+            "event_config",
+            "Read or configure event collection",
+            "Return current event collector configuration and buffer usage (get) or update categories/ranges/throttle (configure).",
+            Json.SchemaWithEnum("action", new[] { "get", "configure" }, "Config operation.", true,
                 ("playerStats", "array of string", "Player stats.", false),
                 ("targetStats", "array of string", "Target stats.", false),
                 ("objectRange", "integer", "Enemy scan radius (0=off).", false),
@@ -40,28 +47,12 @@ internal static class EventTools
                 ("combatEvents", "array of string", "Combat events.", false),
                 ("systemEvents", "array of string", "System events.", false),
                 ("throttleMs", "integer", "Min ms per event type.", false)),
-            args => Configure(svc, hub, args));
-
-        registry.Add(
-            "get_event_config",
-            "Get event config",
-            "Current event collection configuration and buffer usage.",
-            Json.Schema(),
-            _ => GetConfig(hub));
-
-        // Waiting cannot run on the framework thread: the game loop would stall for the whole
-        // timeout. It is registered as an async tool, so the wait happens on the request's own
-        // thread while the client keeps rendering.
-        registry.AddAsync(
-            "events_wait",
-            "Wait for events",
-            "Wait until a matching event newer than afterId arrives or timeout elapses (returns oldest first).",
-            Json.Schema(
-                ("afterId", "integer", "Cursor (default: latest).", false),
-                ("types", "array of string", "Event type filter.", false),
-                ("count", "integer", "Max 1-500 (default 100).", false),
-                ("timeoutMs", "integer", "Timeout 1-30000ms (default 10000).", false)),
-            args => Wait(hub, args));
+            args => args.Value<string>("action") switch
+            {
+                "get" => GetConfig(hub),
+                "configure" => Configure(svc, hub, args),
+                _ => throw new ToolException("action must be one of: get, configure"),
+            });
     }
 
     private static async Task<object?> Wait(EventHub hub, JObject args)
@@ -131,7 +122,10 @@ internal static class EventTools
         // Start from the live config so a partial patch keeps unspecified settings.
         var config = JObject.FromObject(collector.Config);
         foreach (var prop in args.Properties())
+        {
+            if (string.Equals(prop.Name, "action", StringComparison.Ordinal)) continue;
             config[prop.Name] = prop.Value;
+        }
 
         EventCollectionConfig parsed;
         try

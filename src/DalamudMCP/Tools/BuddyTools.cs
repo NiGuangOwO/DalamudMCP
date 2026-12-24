@@ -11,26 +11,7 @@ namespace DalamudMCP.Tools;
 /// </summary>
 internal static class BuddyTools
 {
-    public static void Register(ToolRegistry registry, GameServices svc)
-    {
-        registry.Add(
-            "get_buddy_list",
-            "Get buddy list",
-            "Companion (chocobo), pet and trust buddies currently following the player, with HP, level " +
-            "and stance where available.",
-            Json.Schema(),
-            _ => BuddyList(svc));
-
-        registry.Add(
-            "get_duty_state",
-            "Get duty state",
-            "Whether a duty (dungeon, raid, trial, etc.) is currently running, plus its content finder " +
-            "name when known.",
-            Json.Schema(),
-            _ => DutyState(svc));
-    }
-
-    private static JObject BuddyList(GameServices svc)
+    internal static JObject BuddyList(GameServices svc)
     {
         if (!svc.ClientState.IsLoggedIn)
             return NotAvailable;
@@ -77,7 +58,7 @@ internal static class BuddyTools
         }
     }
 
-    private static JObject DutyState(GameServices svc)
+    internal static JObject DutyState(GameServices svc)
     {
         if (!svc.ClientState.IsLoggedIn)
             return NotAvailable;
