@@ -46,7 +46,7 @@ See also: [native-image-parts.md](native-image-parts.md), [native-click-paramete
 | `get_position` | Cheap world x/y/z, rotation, bearing, territory/map, and travel flags. | `towardGameObjectId` |
 | `get_conditions` | Active `ConditionFlag`s plus common boolean shortcuts. | none |
 | `get_unlock_state` | Unlock status for mounts, minions, emotes, quests, recipes, achievements, etc. | `type` (23 values), `id` |
-| `get_player_info` | Read one player section: attributes, jobs, currency, titles/achievements, aetherytes, job gauge, cooldowns, buddies, or duty state. See [ability-gearset-state.md](ability-gearset-state.md). | `section` (`attributes`/`job_levels`/`currency`/`titles_achievements`/`aetherytes`/`job_gauge`/`cooldowns`/`buddy_list`/`duty_state`), `titleId`, `achievementId`, `max` |
+| `get_player_info` | Read one player section: attributes, jobs, currency, titles/achievements, aetherytes, job gauge, cooldowns, buddies, or duty state. Currency includes Sacks of Nuts, scrips, and content balances. `currencyCoverage` reports readable sources, and manager-backed entries have a null `slot`. An absent entry does not confirm a zero balance. See [ability-gearset-state.md](ability-gearset-state.md). | `section` (`attributes`/`job_levels`/`currency`/`titles_achievements`/`aetherytes`/`job_gauge`/`cooldowns`/`buddy_list`/`duty_state`), `titleId`, `achievementId`, `max` |
 
 ## Game objects
 

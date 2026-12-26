@@ -4,6 +4,7 @@ using System.Linq;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Player;
 using DalamudMCP.Mcp;
+using FFXIVClientStructs.FFXIV.Client.Game;
 using Lumina.Excel.Sheets;
 using Newtonsoft.Json.Linq;
 
@@ -60,7 +61,7 @@ internal static class ClientTools
         registry.Add(
             "get_player_info",
             "Read player attributes, jobs, currency, gauge, cooldowns, buddies, or duty state",
-            "Read one player section: attributes, job_levels, currency, titles_achievements, aetherytes, job_gauge, cooldowns, buddy_list, or duty_state.",
+            "Read one player section. Currency includes Sacks of Nuts, scrips, and other tracked balances without opening the Currency window.",
             Json.SchemaWithEnum("section",
                 new[] { "attributes", "job_levels", "currency", "titles_achievements", "aetherytes", "job_gauge", "cooldowns", "buddy_list", "duty_state" },
                 "Player section to read.", true,
@@ -288,7 +289,7 @@ internal static class ClientTools
         if (!svc.ClientState.IsLoggedIn)
             return new JObject { ["available"] = false, ["reason"] = "not logged in" };
 
-        var mgr = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance();
+        var mgr = InventoryManager.Instance();
         if (mgr is null)
             return new JObject { ["available"] = false, ["reason"] = "InventoryManager not available" };
 
@@ -305,16 +306,16 @@ internal static class ClientTools
             ["emptyBagSlots"] = mgr->GetEmptySlotsInBag(),
             ["weeklyAcquiredTomestones"] = mgr->GetWeeklyAcquiredTomestoneCount(),
             ["limitedTomestoneWeeklyLimit"] =
-                FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.GetLimitedTomestoneWeeklyLimit(),
+                InventoryManager.GetLimitedTomestoneWeeklyLimit(),
         };
 
-        // Currency-type items (tomestones, scrips, clusters, ...) live in a small,
-        // bounded inventory container — far cheaper than scanning the whole Item sheet.
         var currencies = new JArray();
-        var container = mgr->GetInventoryContainer(FFXIVClientStructs.FFXIV.Client.Game.InventoryType.Currency);
-        if (container is not null && container->IsLoaded)
+        var itemIds = new HashSet<uint>();
+        var items = svc.Sheet<Item>();
+        var container = mgr->GetInventoryContainer(InventoryType.Currency);
+        var inventoryAvailable = container is not null && container->IsLoaded;
+        if (inventoryAvailable)
         {
-            var items = svc.Sheet<Item>();
             for (var i = 0; i < container->Size; i++)
             {
                 var slot = container->GetInventorySlot(i);
@@ -327,11 +328,48 @@ internal static class ClientTools
                     ["name"] = items.GetRowOrDefault(slot->ItemId)?.Name.ExtractText(),
                     ["count"] = slot->Quantity,
                 });
+                itemIds.Add(slot->ItemId);
             }
         }
 
+        // The client stores hunt, scrip and content balances in three native maps.
+        var manager = CurrencyManager.Instance();
+        const int maxCurrencyBucketSize = 1024;
+        var managerAvailable = manager is not null
+            && manager->SpecialItemBucket.LongCount is >= 0 and <= maxCurrencyBucketSize
+            && manager->ItemBucket.LongCount is >= 0 and <= maxCurrencyBucketSize
+            && manager->ContentItemBucket.LongCount is >= 0 and <= maxCurrencyBucketSize;
+        if (managerAvailable)
+        {
+            foreach (var entry in manager->SpecialItemBucket)
+                AddManagedCurrency(entry.Item1, entry.Item2.Count, "special");
+            foreach (var entry in manager->ItemBucket)
+                AddManagedCurrency(entry.Item1, entry.Item2.Count, "item");
+            foreach (var entry in manager->ContentItemBucket)
+                AddManagedCurrency(entry.Item1, entry.Item2.Count, "content");
+        }
+
         result["currencies"] = currencies;
+        result["currencyCoverage"] = new JObject
+        {
+            ["inventory"] = inventoryAvailable,
+            ["currencyManager"] = managerAvailable,
+        };
         return result;
+
+        void AddManagedCurrency(uint itemId, uint count, string bucket)
+        {
+            if (itemId == 0 || !itemIds.Add(itemId)) return;
+
+            currencies.Add(new JObject
+            {
+                ["slot"] = JValue.CreateNull(),
+                ["itemId"] = itemId,
+                ["name"] = items.GetRowOrDefault(itemId)?.Name.ExtractText(),
+                ["count"] = count,
+                ["bucket"] = bucket,
+            });
+        }
     }
 
     private static object TitlesAndAchievements(GameServices svc, JObject args)

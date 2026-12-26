@@ -46,7 +46,7 @@
 | `get_position` | 轻量读取世界坐标、朝向、区域/地图与移动标志。 | `towardGameObjectId` |
 | `get_conditions` | 当前为 true 的 `ConditionFlag` 及常用布尔值。 | 无 |
 | `get_unlock_state` | 查询坐骑、宠物、情感动作、任务、配方、成就等解锁状态。 | `type`（23 种）、`id` |
-| `get_player_info` | 读取一项角色信息：属性、职业等级、货币、称号/成就、以太之光、量表、冷却、伙伴或副本状态。见[冷却与配装状态](ability-gearset-state.md)。 | `section`（`attributes`/`job_levels`/`currency`/`titles_achievements`/`aetherytes`/`job_gauge`/`cooldowns`/`buddy_list`/`duty_state`）、`titleId`、`achievementId`、`max` |
+| `get_player_info` | 读取一项角色信息：属性、职业等级、货币、称号/成就、以太之光、量表、冷却、伙伴或副本状态。货币包括狩猎坚果、工票和特殊玩法货币。`currencyCoverage` 标记可读取的数据源，货币管理器记录的 `slot` 为 null。未返回某项记录不代表余额为零。见[冷却与配装状态](ability-gearset-state.md)。 | `section`（`attributes`/`job_levels`/`currency`/`titles_achievements`/`aetherytes`/`job_gauge`/`cooldowns`/`buddy_list`/`duty_state`）、`titleId`、`achievementId`、`max` |
 
 ## 游戏对象
 
