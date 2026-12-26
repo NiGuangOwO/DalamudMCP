@@ -22,6 +22,7 @@
     <Compile Include="../../src/DalamudMCP/Tools/ItemStatData.cs" Link="ItemStatData.cs" />
     <Compile Include="../../src/DalamudMCP/Tools/ItemStatSlotRead.cs" Link="ItemStatSlotRead.cs" />
     <Compile Include="../../src/DalamudMCP/Tools/InventoryContainerRead.cs" Link="InventoryContainerRead.cs" />
+    <Compile Include="../../src/DalamudMCP/Tools/CurrencyManagerRead.cs" Link="CurrencyManagerRead.cs" />
     <Compile Include="../../src/DalamudMCP/MemoryProbe.cs" Link="MemoryProbe.cs" />
     <Compile Include="../../src/DalamudMCP/Mcp/Json.cs" Link="Json.cs" />
     <Compile Include="../../src/DalamudMCP/Mcp/ToolRegistry.cs" Link="ToolRegistry.cs" />

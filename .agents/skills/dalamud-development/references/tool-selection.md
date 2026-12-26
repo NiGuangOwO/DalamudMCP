@@ -5,6 +5,7 @@ Use connected tool schemas for exact arguments, limits, and defaults.
 | Question | Tools & notes |
 | --- | --- |
 | Is the client ready? | `get_client_state`, `get_local_player`, `get_conditions` |
+| Currency balances | `get_player_info(section="currency")` reads Sacks of Nuts, scrips, and other tracked balances. Check `currencyCoverage`. An absent balance is unknown. |
 | Position & travel | `get_position` (cheap transform + `mounted`/`inFlight`). `move_and_wait` verifies arrival (prefers flight outdoors; stops only its own route). `nav_move` (`position`/`entity`/`nearby`/`stop`) starts or cancels a route without waiting. |
 | Abilities & gearsets | `get_player_info(section="cooldowns")` (excludes GCD-only; check `remainingSeconds`, `nextChargeInSeconds`, `fullRechargeSeconds`). `get_gearsets` scans all 100 sparse slots. `equip_gearset` reapplies even active sets and confirms IDs/HQ (not dyes/glamour/materia). `execute_action` defaults to hard target. |
 | Target-plugin entry points | `plugin_list` / `plugin_describe`, `list_plugin_commands` (includes hidden help), `open_plugin_ui`. Do not read target-plugin source. |
