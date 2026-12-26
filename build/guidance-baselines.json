@@ -715,5 +715,29 @@
       "references/tool-selection.md": "37ea5abd66a8be5b2fc4205d93a68ddbef183c8f7ce15f1bbcb7c1f5d4c781a2",
       "scripts/sync_skill.py": "908d2c21f7ca29cab1c85820ca6f9dcbac42c6eb4f42cde34906091f0410a9d2"
     }
+  },
+  {
+    "revision": "d20ce8f8baa28f173bf28998025dff3bd5b84186e6b2d5f8a56d2e5a579b5072",
+    "sourceCommit": "2203344cfeb3456753e4dc9e9ae0198968b8e8e9",
+    "files": {
+      "SKILL.md": "40730ca7fcc6be0ea918253e21f82a78efd135fcb8070c8b031bcdde144166e5",
+      "agents/openai.yaml": "479e010f410ffef858c46f0930f6ab9ddf01b0d5f7010ffdb317c181d7c46367",
+      "references/gameplay-workflows.md": "6f7c07552fa44e3a600646549c0afe64ae6a709448a48eb3e951e9effa07c26b",
+      "references/native-debugging.md": "15534aa82a2061a098a9b7bd5f4bc973459d6872a5a464788674c36321edf102",
+      "references/tool-selection.md": "f2560ff47a9114ecaa744dae7f1a5a34b6b8e9cdb9e5814d13377cd8638fbdec",
+      "scripts/sync_skill.py": "908d2c21f7ca29cab1c85820ca6f9dcbac42c6eb4f42cde34906091f0410a9d2"
+    }
+  },
+  {
+    "revision": "38e27c4032fba9945612c657a51606d236bd77f13f091b9e98e7200b550f20c6",
+    "sourceCommit": "2336d8a5a4370ff8a23750a3727ff4fd643f85fc",
+    "files": {
+      "SKILL.md": "40730ca7fcc6be0ea918253e21f82a78efd135fcb8070c8b031bcdde144166e5",
+      "agents/openai.yaml": "479e010f410ffef858c46f0930f6ab9ddf01b0d5f7010ffdb317c181d7c46367",
+      "references/gameplay-workflows.md": "6f7c07552fa44e3a600646549c0afe64ae6a709448a48eb3e951e9effa07c26b",
+      "references/native-debugging.md": "15534aa82a2061a098a9b7bd5f4bc973459d6872a5a464788674c36321edf102",
+      "references/tool-selection.md": "3953e7e3376e48cdc163c3d2b302af8a229bb2898600958c6dc3658cd73aee7e",
+      "scripts/sync_skill.py": "908d2c21f7ca29cab1c85820ca6f9dcbac42c6eb4f42cde34906091f0410a9d2"
+    }
   }
 ]
