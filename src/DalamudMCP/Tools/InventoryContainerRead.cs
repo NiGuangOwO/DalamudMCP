@@ -10,19 +10,63 @@ internal static unsafe class InventoryContainerRead
     {
         container = default;
         bytes = Array.Empty<byte>();
-        var header = MemoryProbe.TryReadStruct<InventoryContainer>(address, out _);
-        reason = "container unavailable";
-        if (!header.HasValue) return false;
-        container = header.Value;
-        reason = "container not loaded; open the corresponding storage in game";
-        if (!container.IsLoaded) return false;
-        reason = "invalid container layout";
-        if (container.Type != expected || container.Size is < 1 or > 200 || container.Items == null) return false;
+        if (!MemoryProbe.TryReadValue<InventoryContainer>(address, out container))
+        {
+            reason = "container unavailable";
+            return false;
+        }
+        if (!container.IsLoaded)
+        {
+            reason = "container not loaded; open the corresponding storage in game";
+            return false;
+        }
+        if (container.Type != expected || container.Size is < 1 or > 200 || container.Items == null)
+        {
+            reason = "invalid container layout";
+            return false;
+        }
         var length = checked(container.Size * sizeof(InventoryItem));
         var data = MemoryProbe.TryReadBytes((ulong)container.Items, length, out _);
-        reason = "container slots unreadable";
-        if (data is null || data.Length != length) return false;
+        if (data is null || data.Length != length)
+        {
+            reason = "container slots unreadable";
+            return false;
+        }
         bytes = data;
+        reason = string.Empty;
+        return true;
+    }
+
+    /// <summary>Reads a loaded container's slot bytes into a reusable scratch buffer without per-call array allocations.</summary>
+    public static bool TryRead(ulong address, InventoryType expected, ref byte[] scratch,
+        out InventoryContainer container, out int byteLength, out string reason)
+    {
+        container = default;
+        byteLength = 0;
+        if (!MemoryProbe.TryReadValue<InventoryContainer>(address, out container))
+        {
+            reason = "container unavailable";
+            return false;
+        }
+        if (!container.IsLoaded)
+        {
+            reason = "container not loaded; open the corresponding storage in game";
+            return false;
+        }
+        if (container.Type != expected || container.Size is < 1 or > 200 || container.Items == null)
+        {
+            reason = "invalid container layout";
+            return false;
+        }
+        var length = checked(container.Size * sizeof(InventoryItem));
+        if (scratch.Length < length)
+            scratch = new byte[length];
+        if (!MemoryProbe.TryReadExactInto((ulong)container.Items, scratch.AsSpan(0, length)))
+        {
+            reason = "container slots unreadable";
+            return false;
+        }
+        byteLength = length;
         reason = string.Empty;
         return true;
     }

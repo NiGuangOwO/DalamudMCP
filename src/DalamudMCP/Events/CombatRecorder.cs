@@ -35,6 +35,10 @@ internal sealed class CombatRecorder : IDisposable
     private readonly Dictionary<uint, uint> casts = new();
     private readonly Dictionary<uint, bool> deaths = new();
     private readonly Dictionary<uint, string> actionNames = new();
+    private readonly HashSet<(uint TargetId, uint StatusId, uint SourceId)> currentStatuses = new();
+    private readonly HashSet<uint> unavailableActors = new();
+    private readonly List<(uint TargetId, uint StatusId, uint SourceId)> staleStatuses = new();
+    private readonly List<uint> staleCasts = new();
     private volatile bool enabled;
     private int inFlight;
     private int pendingCount;
@@ -44,11 +48,13 @@ internal sealed class CombatRecorder : IDisposable
     private uint localId;
     private uint territory;
     private bool allActors;
+    private bool hasOwnedActor;
     private long deadline;
-    private long lastSample;
-    private long lastActorRefresh;
+    private long deadlineTick;
+    private long lastSampleTick;
+    private long lastActorRefreshTick;
     private bool firstFrame;
-    private long nextStartAttempt;
+    private long nextStartAttemptTick;
     private string? startError;
     private bool startFaulted;
     private bool disposed;
@@ -239,22 +245,28 @@ internal sealed class CombatRecorder : IDisposable
         finally { Volatile.Write(ref analyzing, 0); }
     }
 
+    private bool IsDeadlineReached(long tick) =>
+        deadlineTick != 0 ? tick >= deadlineTick : (deadline != 0 && Now >= deadline);
+
     private void Watch(IFramework framework)
     {
         if (disposed) return;
         if (!svc.Config.BackgroundCombatRecording)
         { if (enabled) Stop("disabled"); return; }
-        if (deadline != 0 && Now >= deadline)
+        var tick = Environment.TickCount64;
+        if (IsDeadlineReached(tick))
         {
             if (enabled) Drain();
+            deadline = 0;
+            deadlineTick = 0;
             svc.Config.BackgroundCombatRecording = false;
             Stop("timeout");
             try { svc.PluginInterface!.SavePluginConfig(svc.Config); }
             catch (Exception ex) { startError = $"Could not save timed capture expiry: {ex.Message}"; }
             return;
         }
-        if (enabled || startFaulted || Now < nextStartAttempt) return;
-        nextStartAttempt = Now + 1000;
+        if (enabled || startFaulted || tick < nextStartAttemptTick) return;
+        nextStartAttemptTick = tick + 1000;
         if (!svc.Config.AllowMutatingTools || !svc.ClientState.IsLoggedIn || svc.ObjectTable.LocalPlayer == null) return;
         try { StartCapture(0, preserveDeadline: true); }
         catch (Exception ex) { startFaulted = true; startError = ex.Message; svc.LogError($"Background combat capture refused: {ex.Message}"); }
@@ -272,7 +284,7 @@ internal sealed class CombatRecorder : IDisposable
     {
         if (args["enabled"]?.Type != JTokenType.Boolean) throw new ToolException("enabled must be a boolean");
         if (!args.Value<bool>("enabled"))
-        { deadline = 0; svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); Stop("disabled"); return Status(); }
+        { deadline = 0; deadlineTick = 0; svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); Stop("disabled"); return Status(); }
         var scope = args.Value<string>("scope") ?? svc.Config.CombatRecordingScope;
         if (scope != "local" && scope != "all") throw new ToolException("scope must be local or all");
         var maxEvents = Bounded(args, "maxEvents", svc.Config.CombatRecordingMaxEvents, 100, 50000);
@@ -290,7 +302,7 @@ internal sealed class CombatRecorder : IDisposable
         svc.Config.CombatRecordingMaxEncounters = maxEncounters;
         svc.PluginInterface!.SavePluginConfig(svc.Config);
         if (changed) recording = NewRecording();
-        if (duration == 0) deadline = 0;
+        if (duration == 0) { deadline = 0; deadlineTick = 0; }
         startFaulted = false;
         startError = null;
         if (svc.ClientState.IsLoggedIn && svc.ObjectTable.LocalPlayer != null)
@@ -311,8 +323,14 @@ internal sealed class CombatRecorder : IDisposable
             hook ??= svc.Interop.HookFromAddress<ActionEffectHandler.Delegates.Receive>(address, Receive);
             allActors = svc.Config.CombatRecordingScope == "all";
             territory = svc.ClientState.TerritoryType;
-            if (!preserveDeadline) deadline = duration == 0 ? 0 : Now + duration * 1000L;
+            if (!preserveDeadline)
+            {
+                deadline = duration == 0 ? 0 : Now + duration * 1000L;
+                deadlineTick = duration == 0 ? 0 : Environment.TickCount64 + duration * 1000L;
+            }
             firstFrame = true;
+            lastSampleTick = 0;
+            lastActorRefreshTick = 0;
             enabled = true;
             svc.Framework.Update += Update;
             Update(svc.Framework);
@@ -375,87 +393,152 @@ internal sealed class CombatRecorder : IDisposable
         if (!enabled) return;
         try
         {
-            var now = Now;
+            var tick = Environment.TickCount64;
             var player = svc.ObjectTable.LocalPlayer;
             if (!svc.Config.AllowMutatingTools) { Stop("mutation_gate_closed"); return; }
-            if (deadline != 0 && now >= deadline)
-            { Drain(); deadline = 0; svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); Stop("timeout"); return; }
+            if (IsDeadlineReached(tick))
+            {
+                if (Volatile.Read(ref pendingCount) != 0) Drain();
+                deadline = 0;
+                deadlineTick = 0;
+                svc.Config.BackgroundCombatRecording = false;
+                svc.PluginInterface!.SavePluginConfig(svc.Config);
+                Stop("timeout");
+                return;
+            }
             if (player == null || !svc.ClientState.IsLoggedIn)
             {
-                Drain();
-                if (deadline != 0) { deadline = 0; svc.Config.BackgroundCombatRecording = false; svc.PluginInterface!.SavePluginConfig(svc.Config); }
-                Stop("logout"); return;
+                if (Volatile.Read(ref pendingCount) != 0) Drain();
+                if (deadlineTick != 0 || deadline != 0)
+                {
+                    deadline = 0;
+                    deadlineTick = 0;
+                    svc.Config.BackgroundCombatRecording = false;
+                    svc.PluginInterface!.SavePluginConfig(svc.Config);
+                }
+                Stop("logout");
+                return;
             }
-            if (territory != svc.ClientState.TerritoryType) { Drain(); recording.End(now, "territory_changed"); territory = svc.ClientState.TerritoryType; statuses.Clear(); casts.Clear(); deaths.Clear(); }
+            var hasPending = Volatile.Read(ref pendingCount) != 0;
+            var currentTerritory = svc.ClientState.TerritoryType;
+            if (territory != currentTerritory)
+            {
+                if (hasPending) { Drain(); hasPending = false; }
+                recording.End(Now, "territory_changed");
+                territory = currentTerritory;
+                statuses.Clear();
+                casts.Clear();
+                deaths.Clear();
+                lastActorRefreshTick = 0;
+            }
             localId = player.EntityId;
             var inCombat = svc.Condition[ConditionFlag.InCombat];
-            if (now - lastActorRefresh >= 100 && (inCombat || pendingCount != 0))
+            if ((inCombat || hasPending) && tick - lastActorRefreshTick >= 100)
             {
-                lastActorRefresh = now;
+                lastActorRefreshTick = tick;
                 actors.Clear();
-                foreach (var actor in svc.ObjectTable) actors[actor.EntityId] = (actor.OwnerId, actor.GameObjectId);
+                hasOwnedActor = false;
+                foreach (var actor in svc.ObjectTable)
+                {
+                    actors[actor.EntityId] = (actor.OwnerId, actor.GameObjectId);
+                    if (!allActors && actor.OwnerId == localId) hasOwnedActor = true;
+                }
             }
             if (inCombat && recording.Active == null)
             {
-                recording.Begin(now, territory, player.ClassJob.RowId, firstFrame);
-                statuses.Clear(); casts.Clear(); deaths.Clear();
+                recording.Begin(Now, territory, player.ClassJob.RowId, firstFrame);
+                statuses.Clear();
+                casts.Clear();
+                deaths.Clear();
+                lastSampleTick = 0;
             }
-            Drain();
-            if (!inCombat && recording.Active != null) recording.End(now, "combat_exit");
+            if (hasPending) Drain();
+            if (!inCombat && recording.Active != null) recording.End(Now, "combat_exit");
             firstFrame = false;
-            if (recording.Active == null || now - lastSample < 100) return;
-            lastSample = now;
-            var current = new HashSet<(uint TargetId, uint StatusId, uint SourceId)>();
-            var unavailable = new HashSet<uint>();
-            foreach (var actor in svc.ObjectTable.OfType<Dalamud.Game.ClientState.Objects.Types.IBattleChara>().Take(256))
+            if (recording.Active == null || tick - lastSampleTick < 100) return;
+            lastSampleTick = tick;
+            var now = Now;
+            currentStatuses.Clear();
+            unavailableActors.Clear();
+            if (!allActors && !hasOwnedActor)
             {
-                if (!actor.IsValid()) continue;
-                if (!allActors && actor.EntityId != localId && actor.OwnerId != localId) continue;
-                var source = actor.EntityId;
-                if (!deaths.TryGetValue(source, out var dead) || dead != actor.IsDead)
-                    recording.Record(now, new JObject { ["type"] = "actor_snapshot", ["sourceId"] = source,
-                        ["ownerId"] = actor.OwnerId, ["hp"] = actor.CurrentHp, ["dead"] = actor.IsDead, ["jobId"] = actor.ClassJob.RowId });
-                deaths[source] = actor.IsDead;
-                // Missing CastInfo is an unavailable sample. Keep the last observed cast and continue recording this actor.
-                if (CharacterCastRead.Read(actor.Address) is { } cast)
+                if (player is Dalamud.Game.ClientState.Objects.Types.IBattleChara selfActor)
+                    SampleActor(selfActor, now);
+            }
+            else
+            {
+                var sampled = 0;
+                foreach (var obj in svc.ObjectTable)
                 {
-                    var action = cast.IsCasting ? cast.ActionId : 0;
-                    casts.TryGetValue(source, out var oldCast);
-                    if (action != oldCast)
-                        recording.Record(now, new JObject { ["type"] = action == 0 ? "cast_end_observed" : "cast_start_observed",
-                            ["sourceId"] = source, ["actionId"] = action == 0 ? oldCast : action,
-                            ["targetId"] = (ulong)cast.TargetId,
-                            ["totalCastTime"] = float.IsFinite(cast.TotalCastTime) ? cast.TotalCastTime : null });
-                    casts[source] = action;
-                }
-                if (CharacterStatusRead.Read(actor.Address) is not { } manager)
-                {
-                    // Preserve previously observed statuses until this actor can be sampled again.
-                    unavailable.Add(source);
-                    continue;
-                }
-                foreach (ref readonly var status in manager.Status)
-                {
-                    if (status.StatusId == 0) continue;
-                    var sourceId = status.SourceObject.ObjectId;
-                    var key = (source, status.StatusId, sourceId);
-                    current.Add(key);
-                    if (!statuses.TryGetValue(key, out var previous) || previous != status.Param)
-                        recording.Record(now, new JObject { ["type"] = "status_observed", ["targetId"] = source,
-                            ["statusId"] = status.StatusId, ["sourceId"] = sourceId,
-                            ["param"] = status.Param,
-                            ["remainingTime"] = float.IsFinite(status.RemainingTime) ? status.RemainingTime : null });
-                    statuses[key] = status.Param;
+                    if (obj is not Dalamud.Game.ClientState.Objects.Types.IBattleChara actor) continue;
+                    if (sampled >= 256) break;
+                    sampled++;
+                    if (!actor.IsValid()) continue;
+                    if (!allActors && actor.EntityId != localId && actor.OwnerId != localId) continue;
+                    SampleActor(actor, now);
                 }
             }
-            foreach (var key in statuses.Keys.Where(k => !current.Contains(k) && !unavailable.Contains(k.TargetId)).ToArray())
+            staleStatuses.Clear();
+            foreach (var key in statuses.Keys)
+                if (!currentStatuses.Contains(key) && !unavailableActors.Contains(key.TargetId))
+                    staleStatuses.Add(key);
+            foreach (var key in staleStatuses)
             {
-                recording.Record(now, new JObject { ["type"] = "status_removed_observed", ["targetId"] = key.TargetId, ["statusId"] = key.StatusId, ["sourceId"] = key.SourceId });
+                recording.RecordOwned(now, new JObject { ["type"] = "status_removed_observed", ["targetId"] = key.TargetId, ["statusId"] = key.StatusId, ["sourceId"] = key.SourceId });
                 statuses.Remove(key);
             }
-            foreach (var id in casts.Keys.Where(id => !actors.ContainsKey(id)).ToArray()) { casts.Remove(id); deaths.Remove(id); }
+            staleCasts.Clear();
+            foreach (var id in casts.Keys)
+                if (!actors.ContainsKey(id))
+                    staleCasts.Add(id);
+            foreach (var id in staleCasts)
+            {
+                casts.Remove(id);
+                deaths.Remove(id);
+            }
         }
         catch (Exception ex) { startFaulted = true; startError = ex.Message; svc.LogError($"Combat recorder stopped: {ex}"); Stop("collector_error"); }
+    }
+
+    private void SampleActor(Dalamud.Game.ClientState.Objects.Types.IBattleChara actor, long now)
+    {
+        var source = actor.EntityId;
+        if (!deaths.TryGetValue(source, out var dead) || dead != actor.IsDead)
+            recording.RecordOwned(now, new JObject { ["type"] = "actor_snapshot", ["sourceId"] = source,
+                ["ownerId"] = actor.OwnerId, ["hp"] = actor.CurrentHp, ["dead"] = actor.IsDead, ["jobId"] = actor.ClassJob.RowId });
+        deaths[source] = actor.IsDead;
+        CharacterCombatRead.TryRead(actor.Address, out var hasCast, out var cast, out var hasStatus, out var manager);
+        // Missing CastInfo is an unavailable sample. Keep the last observed cast and continue recording this actor.
+        if (hasCast)
+        {
+            var action = cast.IsCasting ? cast.ActionId : 0;
+            casts.TryGetValue(source, out var oldCast);
+            if (action != oldCast)
+                recording.RecordOwned(now, new JObject { ["type"] = action == 0 ? "cast_end_observed" : "cast_start_observed",
+                    ["sourceId"] = source, ["actionId"] = action == 0 ? oldCast : action,
+                    ["targetId"] = (ulong)cast.TargetId,
+                    ["totalCastTime"] = float.IsFinite(cast.TotalCastTime) ? cast.TotalCastTime : null });
+            casts[source] = action;
+        }
+        if (!hasStatus)
+        {
+            // Preserve previously observed statuses until this actor can be sampled again.
+            unavailableActors.Add(source);
+            return;
+        }
+        foreach (ref readonly var status in manager.Status)
+        {
+            if (status.StatusId == 0) continue;
+            var sourceId = status.SourceObject.ObjectId;
+            var key = (source, status.StatusId, sourceId);
+            currentStatuses.Add(key);
+            if (!statuses.TryGetValue(key, out var previous) || previous != status.Param)
+                recording.RecordOwned(now, new JObject { ["type"] = "status_observed", ["targetId"] = source,
+                    ["statusId"] = status.StatusId, ["sourceId"] = sourceId,
+                    ["param"] = status.Param,
+                    ["remainingTime"] = float.IsFinite(status.RemainingTime) ? status.RemainingTime : null });
+            statuses[key] = status.Param;
+        }
     }
 
     private void Drain()
@@ -490,7 +573,7 @@ internal sealed class CombatRecorder : IDisposable
                     if (actionNames.Count < 4096) actionNames[p.Header.ActionId] = name;
                 }
             }
-            recording.Record(p.Time, new JObject { ["type"] = "action_effect", ["sourceId"] = p.Source,
+            recording.RecordOwned(p.Time, new JObject { ["type"] = "action_effect", ["sourceId"] = p.Source,
                 ["ownerId"] = actor.Owner, ["actionId"] = p.Header.ActionId, ["actionName"] = name,
                 ["actionType"] = (byte)p.Header.ActionType, ["globalSequence"] = p.Header.GlobalSequence,
                 ["sourceSequence"] = p.Header.SourceSequence,
@@ -540,6 +623,8 @@ internal sealed class CombatRecorder : IDisposable
         recording.End(Now, reason);
         while (pending.TryDequeue(out _)) Interlocked.Decrement(ref pendingCount);
         actors.Clear(); statuses.Clear(); casts.Clear(); deaths.Clear(); actionNames.Clear();
+        currentStatuses.Clear(); unavailableActors.Clear(); staleStatuses.Clear(); staleCasts.Clear();
+        hasOwnedActor = false;
     }
     public void Dispose()
     {

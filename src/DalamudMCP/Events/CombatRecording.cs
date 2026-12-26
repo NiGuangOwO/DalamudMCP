@@ -52,11 +52,14 @@ internal sealed class CombatRecording
         if (encounters.Count == MaxEncounters) { encounters.RemoveAt(0); EvictedEncounters++; }
         Active = new Encounter { StartedAt = now, TerritoryId = territory, JobId = job, PartialStart = partial };
         encounters.Add(Active);
-        Add(now, new JObject { ["type"] = "combat_start", ["partialStart"] = partial });
-        foreach (var entry in preRoll.Where(e => now - e.Time <= 1500 && e.Time <= now))
+        AddOwned(now, new JObject { ["type"] = "combat_start", ["partialStart"] = partial });
+        foreach (var entry in preRoll)
         {
-            entry.Data["prePull"] = true;
-            Add(entry.Time, entry.Data);
+            if (now - entry.Time <= 1500 && entry.Time <= now)
+            {
+                entry.Data["prePull"] = true;
+                AddOwned(entry.Time, entry.Data);
+            }
         }
         preRoll.Clear();
     }
@@ -65,8 +68,9 @@ internal sealed class CombatRecording
     {
         if (Active != null)
         {
-            if (now < Active.StartedAt) data["prePull"] = true;
-            Add(now, data);
+            var copy = (JObject)data.DeepClone();
+            if (now < Active.StartedAt) copy["prePull"] = true;
+            AddOwned(now, copy);
         }
         else if (allowPreRoll)
         {
@@ -75,27 +79,135 @@ internal sealed class CombatRecording
         }
     }
 
-    private void Add(long now, JObject data)
+    /// <summary>Takes ownership of a freshly created event object without cloning it.</summary>
+    internal void RecordOwned(long now, JObject ownedData, bool allowPreRoll = false)
+    {
+        if (Active != null)
+        {
+            if (now < Active.StartedAt) ownedData["prePull"] = true;
+            AddOwned(now, ownedData);
+        }
+        else if (allowPreRoll)
+        {
+            while (preRoll.Count > 0 && (now - preRoll.Peek().Time > 1500 || preRoll.Count >= 256)) preRoll.Dequeue();
+            preRoll.Enqueue((now, ownedData));
+        }
+    }
+
+    private void AddOwned(long now, JObject owned)
     {
         var fight = Active!;
         // Reserve one slot for the end marker; never silently present a truncated fight as complete.
-        if (fight.Events.Count >= MaxEvents - 1 && data.Value<string>("type") != "combat_end")
+        if (fight.Events.Count >= MaxEvents - 1 && owned.Value<string>("type") != "combat_end")
         { fight.DroppedEvents++; return; }
-        var copy = (JObject)data.DeepClone();
-        copy["id"] = ++sequence;
-        copy["timestamp"] = now;
-        copy["elapsedMs"] = now - fight.StartedAt;
-        var bytes = System.Text.Encoding.UTF8.GetByteCount(copy.ToString(Newtonsoft.Json.Formatting.None));
-        if (fight.PayloadBytes + bytes > 8 * 1024 * 1024 && data.Value<string>("type") != "combat_end")
+        owned["id"] = ++sequence;
+        owned["timestamp"] = now;
+        owned["elapsedMs"] = now - fight.StartedAt;
+        var bytes = EstimateUtf8JsonBytes(owned);
+        if (fight.PayloadBytes + bytes > 8 * 1024 * 1024 && owned.Value<string>("type") != "combat_end")
         { fight.DroppedEvents++; return; }
         fight.PayloadBytes += bytes;
-        fight.Events.Add(copy);
+        fight.Events.Add(owned);
+    }
+
+    /// <summary>Computes the compact UTF-8 JSON byte length of a JToken without serializing to a string.</summary>
+    internal static int EstimateUtf8JsonBytes(JToken token)
+    {
+        switch (token.Type)
+        {
+            case JTokenType.Object:
+            {
+                var obj = (JObject)token;
+                var total = 2; // {}
+                var first = true;
+                foreach (var prop in obj.Properties())
+                {
+                    if (!first) total++;
+                    first = false;
+                    total += EstimateJsonStringBytes(prop.Name) + 1 + EstimateUtf8JsonBytes(prop.Value);
+                }
+                return total;
+            }
+            case JTokenType.Array:
+            {
+                var arr = (JArray)token;
+                var total = 2; // []
+                for (var i = 0; i < arr.Count; i++)
+                {
+                    if (i > 0) total++;
+                    total += EstimateUtf8JsonBytes(arr[i]);
+                }
+                return total;
+            }
+            case JTokenType.String:
+                return EstimateJsonStringBytes(((JValue)token).Value as string);
+            case JTokenType.Integer:
+            {
+                var raw = ((JValue)token).Value;
+                Span<char> buf = stackalloc char[64];
+                if (raw is long l && l.TryFormat(buf, out var n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                if (raw is ulong ul && ul.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                if (raw is int i && i.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                if (raw is uint ui && ui.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                if (raw is short s && s.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                if (raw is ushort us && us.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                if (raw is byte b && b.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                if (raw is sbyte sb && sb.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture)) return n;
+                return System.Text.Encoding.UTF8.GetByteCount(token.ToString(Newtonsoft.Json.Formatting.None));
+            }
+            case JTokenType.Float:
+            {
+                var raw = ((JValue)token).Value;
+                Span<char> buf = stackalloc char[64];
+                if (raw is double d && double.IsFinite(d) && d.TryFormat(buf, out var n, "R", System.Globalization.CultureInfo.InvariantCulture))
+                {
+                    var hasFractionOrExp = false;
+                    for (var i = 0; i < n; i++)
+                    {
+                        if (buf[i] is '.' or 'E' or 'e') { hasFractionOrExp = true; break; }
+                    }
+                    return hasFractionOrExp ? n : n + 2; // Newtonsoft writes ".0" for whole doubles
+                }
+                if (raw is float f && float.IsFinite(f) && f.TryFormat(buf, out n, "R", System.Globalization.CultureInfo.InvariantCulture))
+                {
+                    var hasFractionOrExp = false;
+                    for (var i = 0; i < n; i++)
+                    {
+                        if (buf[i] is '.' or 'E' or 'e') { hasFractionOrExp = true; break; }
+                    }
+                    return hasFractionOrExp ? n : n + 2;
+                }
+                if (raw is decimal m && m.TryFormat(buf, out n, provider: System.Globalization.CultureInfo.InvariantCulture))
+                    return n;
+                return System.Text.Encoding.UTF8.GetByteCount(token.ToString(Newtonsoft.Json.Formatting.None));
+            }
+            case JTokenType.Boolean:
+                return ((JValue)token).Value is true ? 4 : 5;
+            case JTokenType.Null:
+            case JTokenType.Undefined:
+                return 4;
+            default:
+                return System.Text.Encoding.UTF8.GetByteCount(token.ToString(Newtonsoft.Json.Formatting.None));
+        }
+    }
+
+    private static int EstimateJsonStringBytes(string? value)
+    {
+        if (value is null) return 4;
+        var total = 2 + System.Text.Encoding.UTF8.GetByteCount(value);
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c is '"' or '\\' or '\b' or '\f' or '\n' or '\r' or '\t') total += 1;
+            else if (c < 0x20) total += 5; // \u00XX
+        }
+        return total;
     }
 
     public void End(long now, string reason)
     {
         if (Active == null) { preRoll.Clear(); return; }
-        Add(now, new JObject { ["type"] = "combat_end", ["reason"] = reason });
+        AddOwned(now, new JObject { ["type"] = "combat_end", ["reason"] = reason });
         var completed = Active;
         completed.EndedAt = now;
         completed.EndReason = reason;

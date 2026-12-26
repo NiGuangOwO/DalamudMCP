@@ -915,6 +915,9 @@ unsafe class Program
             Check(MemoryProbe.TryReadStruct<ulong>((ulong)page,out _)==123456789,"complete native scalar read succeeds");
             Check(MemoryProbe.TryReadStruct<ulong>((ulong)page+4092,out var error)==null&&error!.Contains("incomplete"),"partial page-end struct refused before unmarshalling");
             Check(MemoryProbe.TryReadStruct<ulong>(1,out _)==null,"unmapped native struct refused");
+            Check(MemoryProbe.TryReadValue<ulong>((ulong)page,out var val,out var valErr)&&val==123456789&&valErr==null,"zero-alloc TryReadValue succeeds");
+            Check(!MemoryProbe.TryReadValue<ulong>((ulong)page+4092,out _,out valErr)&&valErr!=null&&valErr.Contains("incomplete"),"zero-alloc TryReadValue refuses partial page-end struct with incomplete");
+            Check(!MemoryProbe.TryReadValue<ulong>(1,out _,out _),"zero-alloc TryReadValue refuses unmapped address");
         }
         finally{VirtualFree(page,0,0x8000);}
         Console.WriteLine($"{checks}/{checks} checks passed");return 0;

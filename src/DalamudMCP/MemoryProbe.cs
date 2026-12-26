@@ -18,6 +18,7 @@ public static class MemoryProbe
 {
     private const uint MemCommit = 0x1000;
     private const uint PageGuard = 0x100;
+    private static readonly IntPtr CurrentProcess = GetCurrentProcess();
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -32,6 +33,18 @@ public static class MemoryProbe
         public uint Type;
     }
 
+    internal readonly struct RegionSpan
+    {
+        public required ulong RegionBase { get; init; }
+        public required ulong RegionSize { get; init; }
+        public required bool Committed { get; init; }
+        public required bool Readable { get; init; }
+        public required bool Writable { get; init; }
+        public required bool Executable { get; init; }
+        public required bool Guarded { get; init; }
+        public required uint Protection { get; init; }
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr VirtualQuery(IntPtr lpAddress, out MemoryBasicInformation lpBuffer, IntPtr dwLength);
 
@@ -39,6 +52,11 @@ public static class MemoryProbe
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ReadProcessMemory(
         IntPtr hProcess, IntPtr lpBaseAddress, byte[] lpBuffer, IntPtr nSize, out IntPtr lpNumberOfBytesRead);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe extern bool ReadProcessMemory(
+        IntPtr hProcess, IntPtr lpBaseAddress, void* lpBuffer, IntPtr nSize, out IntPtr lpNumberOfBytesRead);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
@@ -59,33 +77,53 @@ public static class MemoryProbe
     }
 
     /// <summary>
+    /// Zero-allocation query for the region containing <paramref name="address"/>.
+    /// Returns false when the address is not mapped at all.
+    /// </summary>
+    internal static bool TryQuery(ulong address, out RegionSpan region)
+    {
+        region = default;
+        if (address == 0) return false;
+        if (VirtualQuery((IntPtr)unchecked((long)address), out var mbi, (IntPtr)Unsafe.SizeOf<MemoryBasicInformation>()) == IntPtr.Zero)
+            return false;
+
+        var protect = mbi.Protect;
+        var baseProtect = protect & 0xFF;
+        var guarded = (protect & PageGuard) != 0;
+        var committed = mbi.State == MemCommit;
+        region = new RegionSpan
+        {
+            RegionBase = (ulong)mbi.BaseAddress.ToInt64(),
+            RegionSize = (ulong)mbi.RegionSize.ToInt64(),
+            Committed = committed,
+            Readable = committed && !guarded && baseProtect is 0x02 or 0x04 or 0x08 or 0x20 or 0x40 or 0x80,
+            Writable = committed && !guarded && IsWritable(baseProtect),
+            Executable = committed && !guarded && IsExecutable(baseProtect),
+            Guarded = guarded,
+            Protection = protect,
+        };
+        return true;
+    }
+
+    /// <summary>
     /// Queries the region containing <paramref name="address"/>.
     /// Returns null when the address is not mapped at all.
     /// </summary>
     public static RegionInfo? Query(ulong address)
     {
-        if (address == 0) return null;
-        if (VirtualQuery((IntPtr)unchecked((long)address), out var mbi, (IntPtr)Marshal.SizeOf<MemoryBasicInformation>()) == IntPtr.Zero)
-            return null;
-
-        var protect = mbi.Protect;
-        var baseProtect = protect & 0xFF;
-        var guarded = (protect & PageGuard) != 0;
-        var readable = mbi.State == MemCommit && !guarded &&
-            baseProtect is 0x02 or 0x04 or 0x08 or 0x20 or 0x40 or 0x80;
-
+        if (!TryQuery(address, out var span)) return null;
         return new RegionInfo
         {
             Address = address,
-            RegionBase = (ulong)mbi.BaseAddress.ToInt64(),
-            RegionSize = (ulong)mbi.RegionSize.ToInt64(),
-            Committed = mbi.State == MemCommit,
-            Readable = readable,
-            Writable = mbi.State == MemCommit && !guarded && IsWritable(baseProtect),
-            Executable = mbi.State == MemCommit && !guarded && IsExecutable(baseProtect),
-            Guarded = guarded,
-            Protection = protect,
-            ProtectionText = Describe(protect),
+            RegionBase = span.RegionBase,
+            RegionSize = span.RegionSize,
+            Committed = span.Committed,
+            Readable = span.Readable,
+            Writable = span.Writable,
+            Executable = span.Executable,
+            Guarded = span.Guarded,
+            Protection = span.Protection,
+            ProtectionText = Describe(span.Protection),
         };
     }
 
@@ -135,8 +173,7 @@ public static class MemoryProbe
             return null;
         }
 
-        var region = Query(address);
-        if (region is null)
+        if (!TryQuery(address, out var region))
         {
             error = $"address 0x{address:X} is not mapped in this process";
             return null;
@@ -150,7 +187,7 @@ public static class MemoryProbe
 
         if (!region.Readable)
         {
-            error = $"address 0x{address:X} is not readable (protection {region.ProtectionText})";
+            error = $"address 0x{address:X} is not readable (protection {Describe(region.Protection)})";
             return null;
         }
 
@@ -165,7 +202,7 @@ public static class MemoryProbe
         }
 
         var buffer = new byte[maxLen];
-        if (!ReadProcessMemory(GetCurrentProcess(), (IntPtr)unchecked((long)address), buffer, (IntPtr)maxLen, out var read))
+        if (!ReadProcessMemory(CurrentProcess, (IntPtr)unchecked((long)address), buffer, (IntPtr)maxLen, out var read))
         {
             error = $"ReadProcessMemory failed at 0x{address:X} (win32 error {Marshal.GetLastWin32Error()})";
             return null;
@@ -177,15 +214,112 @@ public static class MemoryProbe
         return buffer;
     }
 
-    /// <summary>Reads a typed value at an address, or null when unreadable.</summary>
-    public static T? TryReadStruct<T>(ulong address, out string? error) where T : unmanaged
+    /// <summary>Reads an exact byte span into a caller-owned buffer without heap allocations.</summary>
+    internal static unsafe bool TryReadExactInto(ulong address, Span<byte> destination)
     {
-        var size = Unsafe.SizeOf<T>();
-        var bytes = TryReadBytes(address, size, out error);
-        if (bytes is null) return null;
-        if (bytes.Length != size) { error = $"incomplete {typeof(T).Name}: {bytes.Length}/{size} readable bytes"; return null; }
-        return MemoryMarshal.Read<T>(bytes);
+        var length = destination.Length;
+        if (length <= 0 || length > 1024 * 1024) return false;
+        if (!TryQuery(address, out var region) || !region.Committed || !region.Readable) return false;
+        var available = region.RegionBase + region.RegionSize;
+        if (available <= address || available - address < (ulong)length) return false;
+        fixed (byte* dst = destination)
+        {
+            if (!ReadProcessMemory(CurrentProcess, (IntPtr)unchecked((long)address), dst, (IntPtr)length, out var read))
+                return false;
+            return read.ToInt64() == length;
+        }
     }
+
+    /// <summary>Reads a typed value directly into <paramref name="value"/> without allocating.</summary>
+    internal static unsafe bool TryReadValue<T>(ulong address, out T value) where T : unmanaged
+    {
+        value = default;
+        var size = Unsafe.SizeOf<T>();
+        if (size <= 0 || size > 1024 * 1024) return false;
+        if (!TryQuery(address, out var region) || !region.Committed || !region.Readable) return false;
+        var available = region.RegionBase + region.RegionSize;
+        if (available <= address || available - address < (ulong)size) return false;
+        fixed (T* dst = &value)
+        {
+            if (!ReadProcessMemory(CurrentProcess, (IntPtr)unchecked((long)address), dst, (IntPtr)size, out var read))
+            {
+                value = default;
+                return false;
+            }
+            if (read.ToInt64() != size)
+            {
+                value = default;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>Reads a typed value directly into <paramref name="value"/> without allocating.</summary>
+    public static unsafe bool TryReadValue<T>(ulong address, out T value, out string? error) where T : unmanaged
+    {
+        value = default;
+        error = null;
+        var size = Unsafe.SizeOf<T>();
+        if (size <= 0)
+        {
+            error = "length must be greater than zero";
+            return false;
+        }
+        if (size > 1024 * 1024)
+        {
+            error = "length exceeds the 1 MiB per-read limit";
+            return false;
+        }
+        if (!TryQuery(address, out var region))
+        {
+            error = $"address 0x{address:X} is not mapped in this process";
+            return false;
+        }
+        if (!region.Committed)
+        {
+            error = $"address 0x{address:X} is reserved but not committed";
+            return false;
+        }
+        if (!region.Readable)
+        {
+            error = $"address 0x{address:X} is not readable (protection {Describe(region.Protection)})";
+            return false;
+        }
+        var available = region.RegionBase + region.RegionSize;
+        var maxLen = available > address ? (int)Math.Min((ulong)size, available - address) : 0;
+        if (maxLen <= 0)
+        {
+            error = $"address 0x{address:X} has no readable bytes remaining in its region";
+            return false;
+        }
+        if (maxLen < size)
+        {
+            error = $"incomplete {typeof(T).Name}: {maxLen}/{size} readable bytes";
+            return false;
+        }
+        fixed (T* dst = &value)
+        {
+            if (!ReadProcessMemory(CurrentProcess, (IntPtr)unchecked((long)address), dst, (IntPtr)size, out var read))
+            {
+                value = default;
+                error = $"ReadProcessMemory failed at 0x{address:X} (win32 error {Marshal.GetLastWin32Error()})";
+                return false;
+            }
+            var got = (int)read.ToInt64();
+            if (got != size)
+            {
+                value = default;
+                error = $"incomplete {typeof(T).Name}: {got}/{size} readable bytes";
+                return false;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>Reads a typed value at an address, or null when unreadable.</summary>
+    public static T? TryReadStruct<T>(ulong address, out string? error) where T : unmanaged =>
+        TryReadValue<T>(address, out var value, out error) ? value : null;
 
     /// <summary>Reads a NUL-terminated UTF-8 string, bounded so a bad pointer cannot run away.</summary>
     public static string? TryReadCString(ulong address, int maxLength, out string? error)

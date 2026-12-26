@@ -15,11 +15,19 @@ namespace DalamudMCP.Tools;
 /// <summary>Framework-thread observation only; never requests inventory packets or opens game UI.</summary>
 internal sealed unsafe class ItemHoldingsTools : IDisposable
 {
+    private static readonly string[] RetainerAddonNames = { "InventoryRetainer", "InventoryRetainerLarge" };
+    private static readonly string[] SaddlebagAddonNames = { "InventoryBuddy", "InventoryBuddy2" };
     private readonly GameServices svc;
     private readonly ItemHoldings holdings = new();
     private readonly RetainerOwnership ownership = new();
-    private long nextSample;
+    private readonly List<HoldingContainer> observedBuffer = new(16);
+    private byte[] containerScratch = Array.Empty<byte>();
+    private long nextSampleTick;
     private ulong character;
+    private bool wasSaddlebagOpen;
+    private bool saddlebagObservedOnce;
+    private ulong cachedRetainerId;
+    private string? cachedRetainerName;
 
     internal static readonly (string Scope, InventoryType Type)[] Containers =
     {
@@ -40,6 +48,12 @@ internal sealed unsafe class ItemHoldingsTools : IDisposable
         ("retainer", InventoryType.RetainerPage7), ("retainer", InventoryType.RetainerCrystals),
         ("retainer", InventoryType.RetainerEquippedItems),
     };
+
+    private static readonly (string Scope, InventoryType Type)[] SaddlebagContainers =
+        Containers.Where(c => c.Scope is "saddlebag" or "premiumSaddlebag").ToArray();
+
+    private static readonly (string Scope, InventoryType Type)[] RetainerContainers =
+        Containers.Where(c => c.Scope == "retainer").ToArray();
 
     public ItemHoldingsTools(ToolRegistry registry, GameServices services)
     {
@@ -81,7 +95,11 @@ internal sealed unsafe class ItemHoldingsTools : IDisposable
             character = id;
             holdings.SetCharacter(id);
             ownership.Reset();
-            nextSample = 0;
+            nextSampleTick = 0;
+            wasSaddlebagOpen = false;
+            saddlebagObservedOnce = false;
+            cachedRetainerId = 0;
+            cachedRetainerName = null;
         }
         return id != 0;
     }
@@ -92,21 +110,115 @@ internal sealed unsafe class ItemHoldingsTools : IDisposable
         // Containers can stay loaded across sessions. Observe the inventory UI lifetime instead.
         try
         {
-            var manager = InventoryManager.Instance();
-            if (manager == null) return;
-            var state = MemoryProbe.TryReadStruct<RetainerManager>((ulong)RetainerManager.Instance(), out _);
-            ownership.Observe(state?.LastSelectedRetainerId ?? 0, IsRetainerInventoryReady());
-            if (Environment.TickCount64 < nextSample) return;
-            nextSample = Environment.TickCount64 + 1000;
-            var snapshot = Capture(false);
-            holdings.Observe(snapshot.Containers);
+            var retainerReady = IsAddonVisibleAndReady(RetainerAddonNames);
+            ulong retainerOwner = 0;
+            RetainerManager retainerState = default;
+            var hasRetainerState = false;
+            if (retainerReady)
+            {
+                hasRetainerState = MemoryProbe.TryReadValue<RetainerManager>((ulong)RetainerManager.Instance(), out retainerState);
+                retainerOwner = hasRetainerState ? retainerState.LastSelectedRetainerId : 0;
+                ownership.Observe(retainerOwner, true);
+            }
+            else
+            {
+                ownership.Observe(0, false);
+            }
+
+            var saddlebagOpen = IsAddonVisibleAndReady(SaddlebagAddonNames);
+            var saddlebagJustClosed = wasSaddlebagOpen && !saddlebagOpen;
+            wasSaddlebagOpen = saddlebagOpen;
+
+            var nowTick = Environment.TickCount64;
+            if (!saddlebagJustClosed && nowTick < nextSampleTick) return;
+
+            var activeUi = retainerReady || saddlebagOpen;
+            nextSampleTick = nowTick + (activeUi ? 1000 : 5000);
+            ObserveBackground(retainerReady, hasRetainerState, in retainerState, retainerOwner,
+                saddlebagOpen || saddlebagJustClosed || !saddlebagObservedOnce);
+            if (saddlebagOpen || saddlebagJustClosed) saddlebagObservedOnce = true;
         }
         catch (Exception ex)
         {
             // Failed observations cannot refresh snapshots or claim empty storage.
-            nextSample = Environment.TickCount64 + 5000;
+            nextSampleTick = Environment.TickCount64 + 5000;
             svc.LogDebug("item holdings observation failed: " + ex.Message);
         }
+    }
+
+    private void ObserveBackground(bool retainerReady, bool hasRetainerState, in RetainerManager retainerState,
+        ulong retainerOwner, bool checkSaddlebag)
+    {
+        var manager = InventoryManager.Instance();
+        if (manager == null) return;
+
+        var now = DateTimeOffset.UtcNow;
+        observedBuffer.Clear();
+
+        if (checkSaddlebag)
+        {
+            var anySaddlebagLoaded = false;
+            for (var i = 0; i < SaddlebagContainers.Length; i++)
+            {
+                var (scope, type) = SaddlebagContainers[i];
+                var snapshot = ReadContainerBackground(manager, scope, type, "player", null, now);
+                if (snapshot is not null)
+                {
+                    observedBuffer.Add(snapshot);
+                    anySaddlebagLoaded = true;
+                }
+            }
+            if (anySaddlebagLoaded) saddlebagObservedOnce = true;
+        }
+
+        if (retainerReady && hasRetainerState && retainerOwner != 0 && ownership.CanRead(retainerOwner))
+        {
+            var ownerName = ResolveRetainerName(in retainerState, retainerOwner);
+            if (ownerName is not null)
+            {
+                var ownerId = retainerOwner.ToString();
+                var startIndex = observedBuffer.Count;
+                for (var i = 0; i < RetainerContainers.Length; i++)
+                {
+                    var (scope, type) = RetainerContainers[i];
+                    var snapshot = ReadContainerBackground(manager, scope, type, ownerId, ownerName, now);
+                    if (snapshot is not null) observedBuffer.Add(snapshot);
+                }
+
+                if (observedBuffer.Count > startIndex)
+                {
+                    if (!MemoryProbe.TryReadValue<RetainerManager>((ulong)RetainerManager.Instance(), out var after) ||
+                        after.LastSelectedRetainerId != retainerOwner || !IsAddonVisibleAndReady(RetainerAddonNames))
+                    {
+                        observedBuffer.RemoveRange(startIndex, observedBuffer.Count - startIndex);
+                    }
+                }
+            }
+        }
+
+        if (observedBuffer.Count > 0)
+        {
+            holdings.Observe(observedBuffer);
+            observedBuffer.Clear();
+        }
+    }
+
+    private string? ResolveRetainerName(in RetainerManager state, ulong owner)
+    {
+        if (!state.IsReady) return null;
+        if (cachedRetainerId == owner && cachedRetainerName is not null)
+            return cachedRetainerName;
+
+        var copy = state;
+        foreach (var r in copy.Retainers)
+        {
+            if (r.RetainerId != owner) continue;
+            var name = r.NameString;
+            cachedRetainerId = owner;
+            cachedRetainerName = name;
+            return name;
+        }
+        return null;
     }
 
     private object Query(JObject args)
@@ -156,15 +268,45 @@ internal sealed unsafe class ItemHoldingsTools : IDisposable
         return (result, roster, rosterReady);
     }
 
-    private bool IsRetainerInventoryReady()
+    private bool IsRetainerInventoryReady() => IsAddonVisibleAndReady(RetainerAddonNames);
+
+    private bool IsAddonVisibleAndReady(string[] names)
     {
-        foreach (var name in new[] { "InventoryRetainer", "InventoryRetainerLarge" })
+        for (var i = 0; i < names.Length; i++)
         {
-            var address = svc.GameGui.GetAddonByName(name, 1).Address;
-            var addon = MemoryProbe.TryReadStruct<AtkUnitBase>((ulong)address, out _);
-            if (addon.HasValue && addon.Value.IsVisible && addon.Value.IsReady) return true;
+            var address = svc.GameGui.GetAddonByName(names[i], 1).Address;
+            if (address == 0) continue;
+            if (MemoryProbe.TryReadValue<AtkUnitBase>((ulong)address, out var addon) &&
+                addon.IsVisible && addon.IsReady)
+                return true;
         }
         return false;
+    }
+
+    private HoldingContainer? ReadContainerBackground(InventoryManager* manager, string scope, InventoryType type,
+        string ownerId, string? ownerName, DateTimeOffset now)
+    {
+        if (scope != "retainer") ownerName = null;
+        if (!InventoryContainerRead.TryRead((ulong)manager->GetInventoryContainer(type), type, ref containerScratch,
+                out var container, out var byteLength, out _))
+            return null;
+        var slots = svc.GameInventory.GetInventoryItems((GameInventoryType)type);
+        if (slots.Length != container.Size) return null;
+        var items = new List<HoldingItem>();
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var slot = slots[i];
+            if ((ulong)slot.Address != (ulong)(container.Items + i)) return null;
+            var offset = i * sizeof(InventoryItem);
+            if (offset + sizeof(InventoryItem) > byteLength) return null;
+            var raw = MemoryMarshal.Read<InventoryItem>(containerScratch.AsSpan(offset, sizeof(InventoryItem)));
+            if (raw.IsSymbolic) return null;
+            if (slot.IsEmpty || slot.ItemId == 0) continue;
+            if (slot.Quantity <= 0 || slot.BaseItemId == 0) return null;
+            items.Add(new HoldingItem(slot.ItemId, slot.BaseItemId, slot.Quantity, slot.IsHq, i));
+        }
+        return new HoldingContainer(scope, type.ToString(), ownerId, ownerName, true, null, now,
+            items.Count == 0 ? Array.Empty<HoldingItem>() : items.ToArray());
     }
 
     private HoldingContainer ReadContainer(InventoryManager* manager, string scope, InventoryType type,

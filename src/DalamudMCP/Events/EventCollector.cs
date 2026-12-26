@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
-using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
@@ -17,10 +16,77 @@ namespace DalamudMCP.Events;
 /// </summary>
 public sealed class EventCollector : IDisposable
 {
+    private const int SlotCount = 17;
+    private const int SlotHp = 0;
+    private const int SlotMp = 1;
+    private const int SlotGp = 2;
+    private const int SlotJob = 3;
+    private const int SlotPosition = 4;
+    private const int SlotTargetChange = 5;
+    private const int SlotFocusTarget = 6;
+    private const int SlotTargetHp = 7;
+    private const int SlotDamage = 8;
+    private const int SlotCombatStart = 9;
+    private const int SlotCombatEnd = 10;
+    private const int SlotMount = 11;
+    private const int SlotMap = 12;
+    private const int SlotDuty = 13;
+    private const int SlotFate = 14;
+    private const int SlotNearbyEnemy = 15;
+    private const int SlotNearbyPlayer = 16;
+
+    private sealed class CompiledConfig
+    {
+        public readonly EventCollectionConfig Source;
+        public readonly bool WatchHp;
+        public readonly bool WatchMp;
+        public readonly bool WatchGp;
+        public readonly bool WatchJob;
+        public readonly bool WatchPosition;
+        public readonly bool WatchTargetChange;
+        public readonly bool WatchTargetHp;
+        public readonly bool WatchDamage;
+        public readonly bool WatchCombatStartEnd;
+        public readonly bool WatchDuty;
+        public readonly bool WatchFate;
+        public readonly bool WatchEnemy;
+        public readonly bool WatchNearbyPlayers;
+        public readonly int ObjectRange;
+        public readonly int NearbyPlayerRange;
+        public readonly float ObjectRangeSq;
+        public readonly float NearbyPlayerRangeSq;
+        public readonly int ThrottleMs;
+        public readonly int ScanIntervalMs;
+
+        public CompiledConfig(EventCollectionConfig cfg)
+        {
+            Source = cfg;
+            WatchHp = cfg.HasPlayerStat("hp");
+            WatchMp = cfg.HasPlayerStat("mp");
+            WatchGp = cfg.HasPlayerStat("gp");
+            WatchJob = cfg.HasPlayerStat("job");
+            WatchPosition = cfg.HasPlayerStat("position");
+            WatchTargetChange = cfg.HasTargetStat("targetChange");
+            WatchTargetHp = cfg.HasTargetStat("hp");
+            WatchDamage = cfg.HasCombatEvent("damage");
+            WatchCombatStartEnd = cfg.HasCombatEvent("startEnd");
+            WatchDuty = cfg.HasSystemEvent("duty");
+            WatchFate = cfg.HasSystemEvent("fate");
+            ObjectRange = cfg.ObjectRange;
+            NearbyPlayerRange = cfg.NearbyPlayerRange;
+            WatchEnemy = cfg.HasObjectType("enemy") && cfg.ObjectRange > 0;
+            WatchNearbyPlayers = cfg.NearbyPlayerRange > 0;
+            ObjectRangeSq = (float)cfg.ObjectRange * cfg.ObjectRange;
+            NearbyPlayerRangeSq = (float)cfg.NearbyPlayerRange * cfg.NearbyPlayerRange;
+            ThrottleMs = cfg.ThrottleMs;
+            ScanIntervalMs = Math.Clamp(cfg.ThrottleMs, 50, 250);
+        }
+    }
+
     private readonly GameServices svc;
     private readonly EventBuffer buffer;
     private readonly object configLock = new();
-    private EventCollectionConfig config;
+    private volatile CompiledConfig compiled;
     private bool disposed;
 
     // Baseline snapshot; populated on the first tick after login so the collector does
@@ -30,7 +96,7 @@ public sealed class EventCollector : IDisposable
     private uint lastMp;
     private uint lastJob;
     private uint lastGp;
-    private System.Numerics.Vector3 lastPosition;
+    private Vector3 lastPosition;
     private ulong? lastTargetId;
     private ulong? lastFocusTargetId;
     private long lastTargetHp;
@@ -39,32 +105,37 @@ public sealed class EventCollector : IDisposable
     private bool lastMounted;
     private bool lastDutyStarted;
     private uint lastTerritory;
+
+    // Double-buffered collections reused across scans to eliminate per-tick GC churn.
     private HashSet<ulong> lastEnemyIds = new();
+    private HashSet<ulong> currentEnemyIds = new();
     private HashSet<ulong> lastPlayerIds = new();
+    private HashSet<ulong> currentPlayerIds = new();
     private Dictionary<uint, ushort> lastFates = new();
-    private readonly Dictionary<string, long> lastEventTime = new();
+    private Dictionary<uint, ushort> currentFates = new();
+    private readonly List<ICharacter> scratchEnemies = new();
+    private readonly List<ICharacter> scratchPlayers = new();
+    private readonly long[] lastEventTick = new long[SlotCount];
+    private readonly bool[] hasEventTick = new bool[SlotCount];
+    private long nextObjectScanTick;
+    private long nextFateScanTick;
+    private long nextDutyCheckTick;
 
     public EventCollector(GameServices svc, EventBuffer buffer, EventCollectionConfig config)
     {
         this.svc = svc;
         this.buffer = buffer;
-        this.config = config;
+        compiled = new CompiledConfig(config);
         svc.Framework.Update += OnUpdate;
     }
 
-    public EventCollectionConfig Config
-    {
-        get
-        {
-            lock (configLock) return config;
-        }
-    }
+    public EventCollectionConfig Config => compiled.Source;
 
     public void UpdateConfig(EventCollectionConfig value)
     {
         lock (configLock)
         {
-            config = value;
+            compiled = new CompiledConfig(value);
             // New settings change what is comparable, so the next tick re-baselines.
             initialized = false;
         }
@@ -96,18 +167,23 @@ public sealed class EventCollector : IDisposable
                 return;
             }
 
+            var cfg = compiled;
+            var tick = Environment.TickCount64;
+
             if (!initialized)
             {
-                InitializeSnapshot(player);
+                InitializeSnapshot(player, cfg, tick);
                 initialized = true;
                 return;
             }
-            CollectPlayerStats(player);
-            CollectTargetStats();
-            CollectCombatEvents();
-            CollectMapEvents();
-            CollectObjects(player);
-            CollectFates();
+
+            long utcNow = 0;
+            CollectPlayerStats(player, cfg, tick, ref utcNow);
+            CollectTargetStats(cfg, tick, ref utcNow);
+            CollectCombatEvents(cfg, tick, ref utcNow);
+            CollectMapEvents(cfg, tick, ref utcNow);
+            CollectObjects(player, cfg, tick, ref utcNow);
+            CollectFates(cfg, tick, ref utcNow);
         }
         catch
         {
@@ -115,107 +191,121 @@ public sealed class EventCollector : IDisposable
         }
     }
 
-    private void InitializeSnapshot(ICharacter player)
+    private void InitializeSnapshot(ICharacter player, CompiledConfig cfg, long tick)
     {
-        lock (configLock)
-        {
-            lastHp = player.CurrentHp;
-            lastMp = player.CurrentMp;
-            lastJob = player.ClassJob.RowId;
-            lastPosition = player.Position;
-            lastGp = player.CurrentGp;
+        lastHp = player.CurrentHp;
+        lastMp = player.CurrentMp;
+        lastJob = player.ClassJob.RowId;
+        lastPosition = player.Position;
+        lastGp = player.CurrentGp;
 
-            lastTargetId = svc.TargetManager.Target?.GameObjectId;
-            lastFocusTargetId = svc.TargetManager.FocusTarget?.GameObjectId;
-            var target = svc.TargetManager.Target;
-            lastTargetHp = target is ICharacter c ? c.CurrentHp : 0;
-            lastTargetHpObjectId = target?.GameObjectId ?? 0;
+        var target = svc.TargetManager.Target;
+        lastTargetId = target?.GameObjectId;
+        lastFocusTargetId = svc.TargetManager.FocusTarget?.GameObjectId;
+        lastTargetHp = target is ICharacter c ? c.CurrentHp : 0;
+        lastTargetHpObjectId = lastTargetId ?? 0;
 
-            lastInCombat = svc.Condition[ConditionFlag.InCombat];
-            lastMounted = svc.Condition[ConditionFlag.Mounted];
-            lastDutyStarted = SafeDutyStarted();
-            lastTerritory = svc.ClientState.TerritoryType;
+        lastInCombat = svc.Condition[ConditionFlag.InCombat];
+        lastMounted = svc.Condition[ConditionFlag.Mounted];
+        lastDutyStarted = SafeDutyStarted();
+        lastTerritory = svc.ClientState.TerritoryType;
 
-            lastEnemyIds = NearbyIds(player, config.ObjectRange, playersOnly: false);
-            lastPlayerIds = NearbyIds(player, config.NearbyPlayerRange, playersOnly: true);
+        lastEnemyIds.Clear();
+        lastPlayerIds.Clear();
+        if (cfg.WatchEnemy || cfg.WatchNearbyPlayers)
+            ScanNearby(player, cfg.WatchEnemy, cfg.ObjectRangeSq, cfg.WatchNearbyPlayers, cfg.NearbyPlayerRangeSq,
+                lastEnemyIds, null, lastPlayerIds, null);
 
-            lastFates.Clear();
-            foreach (var fate in svc.FateTable)
-                if (svc.FateTable.IsValid(fate)) lastFates[fate.FateId] = fate.Progress;
-        }
+        lastFates.Clear();
+        if (cfg.WatchFate)
+            ReadFatesInto(lastFates);
 
-        lastEventTime.Clear();
+        Array.Clear(hasEventTick);
+        nextObjectScanTick = tick + cfg.ScanIntervalMs;
+        nextFateScanTick = tick + cfg.ScanIntervalMs;
+        nextDutyCheckTick = tick + 250;
     }
 
-    private void CollectPlayerStats(ICharacter player)
+    private void CollectPlayerStats(ICharacter player, CompiledConfig cfg, long tick, ref long utcNow)
     {
-        var cfg = Config;
-        var now = NowMs();
-
-        if (cfg.HasPlayerStat("hp") && lastHp != player.CurrentHp)
+        if (cfg.WatchHp)
         {
-            Add(EventTypes.HpChange, now, new { from = lastHp, to = player.CurrentHp, max = player.MaxHp });
-            if (cfg.HasCombatEvent("damage") && player.CurrentHp < lastHp)
+            var hp = player.CurrentHp;
+            if (lastHp != hp)
             {
-                Add(EventTypes.CombatDamage, now, new
+                Add(SlotHp, EventTypes.HpChange, tick, ref utcNow, new { from = lastHp, to = hp, max = player.MaxHp });
+                if (cfg.WatchDamage && hp < lastHp)
                 {
-                    source = "player",
-                    amount = lastHp - player.CurrentHp,
-                    currentHp = player.CurrentHp,
-                    maxHp = player.MaxHp,
-                });
+                    Add(SlotDamage, EventTypes.CombatDamage, tick, ref utcNow, new
+                    {
+                        source = "player",
+                        amount = lastHp - hp,
+                        currentHp = hp,
+                        maxHp = player.MaxHp,
+                    });
+                }
+                lastHp = hp;
             }
-
-            lastHp = player.CurrentHp;
         }
 
-        if (cfg.HasPlayerStat("mp") && lastMp != player.CurrentMp)
+        if (cfg.WatchMp)
         {
-            Add(EventTypes.MpChange, now, new { from = lastMp, to = player.CurrentMp, max = player.MaxMp });
-            lastMp = player.CurrentMp;
-        }
-
-        if (cfg.HasPlayerStat("gp") && lastGp != player.CurrentGp)
-        {
-            Add(EventTypes.GpChange, now, new { from = lastGp, to = player.CurrentGp });
-            lastGp = player.CurrentGp;
-        }
-
-        if (cfg.HasPlayerStat("job") && lastJob != player.ClassJob.RowId)
-        {
-            var jobName = player.ClassJob.IsValid ? player.ClassJob.Value.Name.ExtractText() : null;
-            Add(EventTypes.JobChange, now, new { from = lastJob, to = player.ClassJob.RowId, name = jobName });
-            lastJob = player.ClassJob.RowId;
-        }
-
-        if (cfg.HasPlayerStat("position"))
-        {
-            var distance = System.Numerics.Vector3.Distance(lastPosition, player.Position);
-            if (distance > 0.5f)
+            var mp = player.CurrentMp;
+            if (lastMp != mp)
             {
-                Add(EventTypes.PlayerMove, now, new
+                Add(SlotMp, EventTypes.MpChange, tick, ref utcNow, new { from = lastMp, to = mp, max = player.MaxMp });
+                lastMp = mp;
+            }
+        }
+
+        if (cfg.WatchGp)
+        {
+            var gp = player.CurrentGp;
+            if (lastGp != gp)
+            {
+                Add(SlotGp, EventTypes.GpChange, tick, ref utcNow, new { from = lastGp, to = gp });
+                lastGp = gp;
+            }
+        }
+
+        if (cfg.WatchJob)
+        {
+            var jobId = player.ClassJob.RowId;
+            if (lastJob != jobId)
+            {
+                var jobName = player.ClassJob.IsValid ? player.ClassJob.Value.Name.ExtractText() : null;
+                Add(SlotJob, EventTypes.JobChange, tick, ref utcNow, new { from = lastJob, to = jobId, name = jobName });
+                lastJob = jobId;
+            }
+        }
+
+        if (cfg.WatchPosition)
+        {
+            var pos = player.Position;
+            var distSq = Vector3.DistanceSquared(lastPosition, pos);
+            if (distSq > 0.25f)
+            {
+                var distance = MathF.Sqrt(distSq);
+                Add(SlotPosition, EventTypes.PlayerMove, tick, ref utcNow, new
                 {
-                    x = Conv.Round(player.Position.X),
-                    y = Conv.Round(player.Position.Y),
-                    z = Conv.Round(player.Position.Z),
+                    x = Conv.Round(pos.X),
+                    y = Conv.Round(pos.Y),
+                    z = Conv.Round(pos.Z),
                     distance = Conv.Round(distance, 1),
                 });
-                lastPosition = player.Position;
+                lastPosition = pos;
             }
         }
     }
 
-    private void CollectTargetStats()
+    private void CollectTargetStats(CompiledConfig cfg, long tick, ref long utcNow)
     {
-        var cfg = Config;
-        var now = NowMs();
-
         var target = svc.TargetManager.Target;
         var targetId = target?.GameObjectId;
 
-        if (cfg.HasTargetStat("targetChange") && targetId != lastTargetId)
+        if (cfg.WatchTargetChange && targetId != lastTargetId)
         {
-            Add(EventTypes.TargetChange, now, new
+            Add(SlotTargetChange, EventTypes.TargetChange, tick, ref utcNow, new
             {
                 from = lastTargetId,
                 to = targetId,
@@ -231,42 +321,41 @@ public sealed class EventCollector : IDisposable
         var focusId = focus?.GameObjectId;
         if (focusId != lastFocusTargetId)
         {
-            Add(EventTypes.FocusTargetChange, now, new { from = lastFocusTargetId, to = focusId });
+            Add(SlotFocusTarget, EventTypes.FocusTargetChange, tick, ref utcNow, new { from = lastFocusTargetId, to = focusId });
             lastFocusTargetId = focusId;
         }
 
-        if (cfg.HasTargetStat("hp") && target is ICharacter ch && targetId == lastTargetHpObjectId)
+        if (cfg.WatchTargetHp && target is ICharacter ch && targetId == lastTargetHpObjectId)
         {
-            if (ch.CurrentHp != lastTargetHp && ThrottleOk(EventTypes.TargetHpChange, now))
+            var hp = ch.CurrentHp;
+            if (hp != lastTargetHp && ThrottleOk(SlotTargetHp, tick, cfg.ThrottleMs))
             {
-                Add(EventTypes.TargetHpChange, now, new
+                Add(SlotTargetHp, EventTypes.TargetHpChange, tick, ref utcNow, new
                 {
-                    targetId = targetId,
+                    targetId,
                     from = lastTargetHp,
-                    to = ch.CurrentHp,
+                    to = hp,
                     max = ch.MaxHp,
                 });
-                lastTargetHp = ch.CurrentHp;
+                lastTargetHp = hp;
             }
         }
     }
 
-    private void CollectCombatEvents()
+    private void CollectCombatEvents(CompiledConfig cfg, long tick, ref long utcNow)
     {
-        var cfg = Config;
-        var now = NowMs();
-
         var inCombat = svc.Condition[ConditionFlag.InCombat];
         if (inCombat != lastInCombat)
         {
+            var slot = inCombat ? SlotCombatStart : SlotCombatEnd;
             var type = inCombat ? EventTypes.CombatStart : EventTypes.CombatEnd;
-            if (!cfg.HasCombatEvent("startEnd"))
+            if (!cfg.WatchCombatStartEnd)
             {
                 lastInCombat = inCombat;
             }
-            else if (ThrottleOk(type, now))
+            else if (ThrottleOk(slot, tick, cfg.ThrottleMs))
             {
-                Add(type, now, new { inCombat });
+                Add(slot, type, tick, ref utcNow, new { inCombat });
                 lastInCombat = inCombat;
             }
         }
@@ -274,35 +363,37 @@ public sealed class EventCollector : IDisposable
         var mounted = svc.Condition[ConditionFlag.Mounted];
         if (mounted != lastMounted)
         {
-            Add(EventTypes.MountChange, now, new { mounted });
+            Add(SlotMount, EventTypes.MountChange, tick, ref utcNow, new { mounted });
             lastMounted = mounted;
         }
     }
 
-    private void CollectMapEvents()
+    private void CollectMapEvents(CompiledConfig cfg, long tick, ref long utcNow)
     {
-        var cfg = Config;
-        var now = NowMs();
-
         var territory = svc.ClientState.TerritoryType;
         if (territory != lastTerritory)
         {
-            Add(EventTypes.MapChange, now, new { from = lastTerritory, to = territory });
+            Add(SlotMap, EventTypes.MapChange, tick, ref utcNow, new { from = lastTerritory, to = territory });
             lastTerritory = territory;
             // Nearby sets are meaningless after a zone change; re-baseline silently.
-            if (svc.ObjectTable.LocalPlayer is { } lp)
-            {
-                lastEnemyIds = NearbyIds(lp, cfg.ObjectRange, playersOnly: false);
-                lastPlayerIds = NearbyIds(lp, cfg.NearbyPlayerRange, playersOnly: true);
-            }
+            lastEnemyIds.Clear();
+            lastPlayerIds.Clear();
+            if (svc.ObjectTable.LocalPlayer is { } lp && (cfg.WatchEnemy || cfg.WatchNearbyPlayers))
+                ScanNearby(lp, cfg.WatchEnemy, cfg.ObjectRangeSq, cfg.WatchNearbyPlayers, cfg.NearbyPlayerRangeSq,
+                    lastEnemyIds, null, lastPlayerIds, null);
+            nextObjectScanTick = tick + cfg.ScanIntervalMs;
+            nextFateScanTick = tick + cfg.ScanIntervalMs;
         }
 
-        if (cfg.HasSystemEvent("duty"))
+        if (tick < nextDutyCheckTick) return;
+        nextDutyCheckTick = tick + 250;
+
+        if (cfg.WatchDuty)
         {
             var dutyStarted = SafeDutyStarted();
-            if (dutyStarted != lastDutyStarted && ThrottleOk(EventTypes.DutyUpdate, now))
+            if (dutyStarted != lastDutyStarted && ThrottleOk(SlotDuty, tick, cfg.ThrottleMs))
             {
-                Add(EventTypes.DutyUpdate, now, new { isDutyStarted = dutyStarted });
+                Add(SlotDuty, EventTypes.DutyUpdate, tick, ref utcNow, new { isDutyStarted = dutyStarted });
                 lastDutyStarted = dutyStarted;
             }
         }
@@ -312,71 +403,178 @@ public sealed class EventCollector : IDisposable
         }
     }
 
-    private void CollectObjects(ICharacter player)
+    private void CollectObjects(ICharacter player, CompiledConfig cfg, long tick, ref long utcNow)
     {
-        var cfg = Config;
-        var now = NowMs();
+        if (!cfg.WatchEnemy && !cfg.WatchNearbyPlayers) return;
+        if (tick < nextObjectScanTick) return;
 
-        if (cfg.HasObjectType("enemy") && cfg.ObjectRange > 0)
+        var scanEnemy = cfg.WatchEnemy && ThrottleOk(SlotNearbyEnemy, tick, cfg.ThrottleMs);
+        var scanPlayers = cfg.WatchNearbyPlayers && ThrottleOk(SlotNearbyPlayer, tick, cfg.ThrottleMs);
+        if (!scanEnemy && !scanPlayers)
         {
-            var ids = NearbyIds(player, cfg.ObjectRange, playersOnly: false);
-            if (!ids.SetEquals(lastEnemyIds) && ThrottleOk(EventTypes.NearbyEnemy, now))
-            {
-                var enemies = NearbyCharacters(player, cfg.ObjectRange, playersOnly: false);
-                Add(EventTypes.NearbyEnemy, now, new
-                {
-                    range = cfg.ObjectRange,
-                    count = enemies.Count,
-                    added = ids.Except(lastEnemyIds).ToArray(),
-                    removed = lastEnemyIds.Except(ids).ToArray(),
-                    enemies,
-                });
-                lastEnemyIds = ids;
-            }
+            var nextAllowed = long.MaxValue;
+            if (cfg.WatchEnemy) nextAllowed = Math.Min(nextAllowed, lastEventTick[SlotNearbyEnemy] + cfg.ThrottleMs);
+            if (cfg.WatchNearbyPlayers) nextAllowed = Math.Min(nextAllowed, lastEventTick[SlotNearbyPlayer] + cfg.ThrottleMs);
+            nextObjectScanTick = nextAllowed == long.MaxValue ? tick + cfg.ScanIntervalMs : Math.Max(tick + 1, nextAllowed);
+            return;
         }
 
-        if (cfg.NearbyPlayerRange > 0)
+        nextObjectScanTick = tick + cfg.ScanIntervalMs;
+
+        if (scanEnemy)
         {
-            var ids = NearbyIds(player, cfg.NearbyPlayerRange, playersOnly: true);
-            if (!ids.SetEquals(lastPlayerIds) && ThrottleOk(EventTypes.NearbyPlayer, now))
+            currentEnemyIds.Clear();
+            scratchEnemies.Clear();
+        }
+        if (scanPlayers)
+        {
+            currentPlayerIds.Clear();
+            scratchPlayers.Clear();
+        }
+
+        // Single pass over ObjectTable gathers IDs and character refs for both enemy and player filters.
+        ScanNearby(player, scanEnemy, cfg.ObjectRangeSq, scanPlayers, cfg.NearbyPlayerRangeSq,
+            currentEnemyIds, scratchEnemies, currentPlayerIds, scratchPlayers);
+
+        if (scanEnemy && !currentEnemyIds.SetEquals(lastEnemyIds))
+        {
+            var enemies = BuildCharacterPayload(player.Position, scratchEnemies);
+            Add(SlotNearbyEnemy, EventTypes.NearbyEnemy, tick, ref utcNow, new
             {
-                var players = NearbyCharacters(player, cfg.NearbyPlayerRange, playersOnly: true);
-                Add(EventTypes.NearbyPlayer, now, new
+                range = cfg.ObjectRange,
+                count = enemies.Count,
+                added = DiffIds(currentEnemyIds, lastEnemyIds),
+                removed = DiffIds(lastEnemyIds, currentEnemyIds),
+                enemies,
+            });
+            (lastEnemyIds, currentEnemyIds) = (currentEnemyIds, lastEnemyIds);
+        }
+
+        if (scanPlayers && !currentPlayerIds.SetEquals(lastPlayerIds))
+        {
+            var players = BuildCharacterPayload(player.Position, scratchPlayers);
+            Add(SlotNearbyPlayer, EventTypes.NearbyPlayer, tick, ref utcNow, new
+            {
+                range = cfg.NearbyPlayerRange,
+                count = players.Count,
+                added = DiffIds(currentPlayerIds, lastPlayerIds),
+                removed = DiffIds(lastPlayerIds, currentPlayerIds),
+                players,
+            });
+            (lastPlayerIds, currentPlayerIds) = (currentPlayerIds, lastPlayerIds);
+        }
+
+        scratchEnemies.Clear();
+        scratchPlayers.Clear();
+    }
+
+    private void CollectFates(CompiledConfig cfg, long tick, ref long utcNow)
+    {
+        if (!cfg.WatchFate) return;
+        if (tick < nextFateScanTick) return;
+
+        if (!ThrottleOk(SlotFate, tick, cfg.ThrottleMs))
+        {
+            nextFateScanTick = Math.Max(tick + 1, lastEventTick[SlotFate] + cfg.ThrottleMs);
+            return;
+        }
+
+        nextFateScanTick = tick + cfg.ScanIntervalMs;
+        currentFates.Clear();
+        ReadFatesInto(currentFates);
+
+        if (!FatesEqual(lastFates, currentFates))
+        {
+            var added = new List<uint>();
+            var removed = new List<uint>();
+            var fates = new List<object>(currentFates.Count);
+            foreach (var kv in currentFates)
+            {
+                if (!lastFates.ContainsKey(kv.Key)) added.Add(kv.Key);
+                fates.Add(new { fateId = kv.Key, progress = kv.Value });
+            }
+            foreach (var key in lastFates.Keys)
+                if (!currentFates.ContainsKey(key)) removed.Add(key);
+
+            Add(SlotFate, EventTypes.FateUpdate, tick, ref utcNow, new
+            {
+                added = added.ToArray(),
+                removed = removed.ToArray(),
+                fates = fates.ToArray(),
+            });
+            (lastFates, currentFates) = (currentFates, lastFates);
+        }
+    }
+
+    private void ReadFatesInto(Dictionary<uint, ushort> destination)
+    {
+        foreach (var fate in svc.FateTable)
+            if (svc.FateTable.IsValid(fate)) destination[fate.FateId] = fate.Progress;
+    }
+
+    private static bool FatesEqual(Dictionary<uint, ushort> left, Dictionary<uint, ushort> right)
+    {
+        if (left.Count != right.Count) return false;
+        foreach (var kv in right)
+            if (!left.TryGetValue(kv.Key, out var p) || p != kv.Value)
+                return false;
+        return true;
+    }
+
+    private void ScanNearby(
+        ICharacter player,
+        bool wantEnemies, float enemyRangeSq,
+        bool wantPlayers, float playerRangeSq,
+        HashSet<ulong> enemyIds, List<ICharacter>? enemies,
+        HashSet<ulong> playerIds, List<ICharacter>? players)
+    {
+        var origin = player.Position;
+        foreach (var obj in svc.ObjectTable)
+        {
+            if (obj is not ICharacter chara || ReferenceEquals(obj, player)) continue;
+            if (wantEnemies && obj is IBattleNpc)
+            {
+                if (Vector3.DistanceSquared(origin, obj.Position) <= enemyRangeSq)
                 {
-                    range = cfg.NearbyPlayerRange,
-                    count = players.Count,
-                    added = ids.Except(lastPlayerIds).ToArray(),
-                    removed = lastPlayerIds.Except(ids).ToArray(),
-                    players,
-                });
-                lastPlayerIds = ids;
+                    enemyIds.Add(obj.GameObjectId);
+                    enemies?.Add(chara);
+                }
+            }
+            else if (wantPlayers && obj is IPlayerCharacter)
+            {
+                if (Vector3.DistanceSquared(origin, obj.Position) <= playerRangeSq)
+                {
+                    playerIds.Add(obj.GameObjectId);
+                    players?.Add(chara);
+                }
             }
         }
     }
 
-    private void CollectFates()
+    private static List<object> BuildCharacterPayload(Vector3 origin, List<ICharacter> source)
     {
-        var cfg = Config;
-        if (!cfg.HasSystemEvent("fate")) return;
-
-        var now = NowMs();
-        var current = new Dictionary<uint, ushort>();
-        foreach (var fate in svc.FateTable)
-            if (svc.FateTable.IsValid(fate)) current[fate.FateId] = fate.Progress;
-
-        if (current.Count != lastFates.Count || current.Any(kv => !lastFates.TryGetValue(kv.Key, out var p) || p != kv.Value))
+        var list = new List<object>(source.Count);
+        for (var i = 0; i < source.Count; i++)
         {
-            if (ThrottleOk(EventTypes.FateUpdate, now))
+            var chara = source[i];
+            list.Add(new
             {
-                Add(EventTypes.FateUpdate, now, new
-                {
-                    added = current.Keys.Except(lastFates.Keys).ToArray(),
-                    removed = lastFates.Keys.Except(current.Keys).ToArray(),
-                    fates = current.Select(kv => new { fateId = kv.Key, progress = kv.Value }).ToArray(),
-                });
-                lastFates = current;
-            }
+                id = chara.GameObjectId,
+                name = Conv.Str(chara.Name),
+                currentHp = chara.CurrentHp,
+                maxHp = chara.MaxHp,
+                distance = Conv.Round(Vector3.Distance(origin, chara.Position), 1),
+            });
         }
+        return list;
+    }
+
+    private static ulong[] DiffIds(HashSet<ulong> source, HashSet<ulong> excluded)
+    {
+        var diff = new List<ulong>();
+        foreach (var id in source)
+            if (!excluded.Contains(id)) diff.Add(id);
+        return diff.Count == 0 ? Array.Empty<ulong>() : diff.ToArray();
     }
 
     private bool SafeDutyStarted()
@@ -385,60 +583,14 @@ public sealed class EventCollector : IDisposable
         catch { return false; }
     }
 
-    private HashSet<ulong> NearbyIds(ICharacter player, int range, bool playersOnly)
+    private void Add(int slot, string type, long tick, ref long utcNow, object data)
     {
-        var ids = new HashSet<ulong>();
-        if (range <= 0) return ids;
-
-        foreach (var obj in svc.ObjectTable)
-        {
-            if (obj is not ICharacter chara || ReferenceEquals(obj, player)) continue;
-            if (playersOnly && obj is not IPlayerCharacter) continue;
-            if (!playersOnly && obj is not IBattleNpc) continue;
-            if (System.Numerics.Vector3.Distance(player.Position, obj.Position) > range) continue;
-            ids.Add(obj.GameObjectId);
-        }
-
-        return ids;
+        if (utcNow == 0) utcNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        buffer.Add(new EventRecord { Timestamp = utcNow, Type = type, Data = data });
+        lastEventTick[slot] = tick;
+        hasEventTick[slot] = true;
     }
 
-    private List<object> NearbyCharacters(ICharacter player, int range, bool playersOnly)
-    {
-        var list = new List<object>();
-        if (range <= 0) return list;
-
-        foreach (var obj in svc.ObjectTable)
-        {
-            if (obj is not ICharacter chara || ReferenceEquals(obj, player)) continue;
-            if (playersOnly && obj is not IPlayerCharacter) continue;
-            if (!playersOnly && obj is not IBattleNpc) continue;
-            var distance = System.Numerics.Vector3.Distance(player.Position, obj.Position);
-            if (distance > range) continue;
-
-            list.Add(new
-            {
-                id = obj.GameObjectId,
-                name = Conv.Str(obj.Name),
-                currentHp = chara.CurrentHp,
-                maxHp = chara.MaxHp,
-                distance = Conv.Round(distance, 1),
-            });
-        }
-
-        return list;
-    }
-
-    private void Add(string type, long now, object data)
-    {
-        buffer.Add(new EventRecord { Timestamp = now, Type = type, Data = data });
-        lastEventTime[type] = now;
-    }
-
-    private bool ThrottleOk(string type, long now)
-    {
-        var gap = Config.ThrottleMs;
-        return !lastEventTime.TryGetValue(type, out var last) || now - last >= gap;
-    }
-
-    private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private bool ThrottleOk(int slot, long tick, int gapMs) =>
+        !hasEventTick[slot] || tick - lastEventTick[slot] >= gapMs;
 }

@@ -67,6 +67,27 @@ unsafe class Program
         for (var i = 0; i < 20; i++) bytes.Record(2, new JObject { ["type"] = "large", ["payload"] = new string('x', 1024 * 1024) });
         bytes.End(3, "disabled");
         Check(bytes.Encounters[0].DroppedEvents > 0 && bytes.Encounters[0].PayloadBytes < 8 * 1024 * 1024 + 1024, "byte budget bounds memory even with large payloads");
+
+        var ownedTest = new CombatRecording();
+        ownedTest.Begin(100, 1, 1);
+        var ownedEvent = new JObject { ["type"] = "action_effect", ["name"] = "测试\"技能\"\n\\x\t\u0001", ["ratio"] = 2.0, ["frac"] = 1.25, ["flag"] = true, ["none"] = null };
+        ownedTest.RecordOwned(120, ownedEvent);
+        ownedTest.End(150, "combat_exit");
+        var storedOwned = ownedTest.Encounters[0].Events[1];
+        Check(ReferenceEquals(storedOwned, ownedEvent), "RecordOwned takes ownership without deep cloning");
+        var expectedSamples = new JToken[]
+        {
+            storedOwned,
+            new JObject { ["arr"] = new JArray(1, -2L, ulong.MaxValue, 0.0, 3.5f, 12.25m, false, JValue.CreateNull(), "a\"b\\c\n\t\r\u0007") },
+            new JObject(),
+            new JArray(),
+        };
+        foreach (var sample in expectedSamples)
+        {
+            var actualBytes = System.Text.Encoding.UTF8.GetByteCount(sample.ToString(Newtonsoft.Json.Formatting.None));
+            var estimatedBytes = CombatRecording.EstimateUtf8JsonBytes(sample);
+            Check(estimatedBytes == actualBytes, $"EstimateUtf8JsonBytes matches Newtonsoft compact UTF-8 length ({estimatedBytes} == {actualBytes})");
+        }
         Console.WriteLine($"{checks}/{checks} passed");
         ArchiveTests.Run().GetAwaiter().GetResult();
         CombatDiagnosticsTests.Run().GetAwaiter().GetResult();

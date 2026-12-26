@@ -42,6 +42,10 @@ internal static class CombatDiagnosticsTests
     [UnmanagedCallersOnly]
     private static unsafe CastInfo* PresentCastInfo(Character* character) => &((CharacterWithCast*)character)->Cast;
 
+    [UnmanagedCallersOnly]
+    private static unsafe StatusManager* PresentStatusManager(Character* character) =>
+        character == null ? null : &((CharacterWithStatuses*)character)->Statuses;
+
     private struct CharacterWithCast
     {
         public Character Character;
@@ -68,14 +72,74 @@ internal static class CombatDiagnosticsTests
         Check(snapshot is { } copied && copied.Status[0].StatusId == 0 &&
               copied.Status[59] is { StatusId: 77, Param: 4, RemainingTime: 2.5f } slot && slot.SourceObject.ObjectId == 7,
             "a copied status survives an empty leading slot and preserves its source entity");
+
+        // Writable vtable slot reuse must never serve stale cached function pointers.
+        var combinedTable = new Character.CharacterVirtualTable
+        {
+            GetCastInfo = &PresentCombinedCastInfo,
+            GetStatusManager = &PresentCombinedStatusManager,
+        };
+        var combined = new CharacterWithCastAndStatus { Character = new() { VirtualTable = &combinedTable } };
+        combined.Cast = new() { IsCasting = true, ActionId = 100, TotalCastTime = 1.5f };
+        combined.Statuses.Status[0] = new() { StatusId = 55, Param = 2 };
+        Check(CharacterCombatRead.TryRead((nint)(&combined), out var hasCast, out var castSnap, out var hasStatus, out var statusSnap)
+              && hasCast && castSnap.ActionId == 100 && hasStatus && statusSnap.Status[0].StatusId == 55,
+            "combined read captures both cast and status sharing one vtable read");
+
+        var castOnly = new Character.CharacterVirtualTable { GetCastInfo = &PresentCombinedCastInfo, GetStatusManager = &MissingStatusManager };
+        var statusOnly = new Character.CharacterVirtualTable { GetCastInfo = &MissingCastInfo, GetStatusManager = &PresentCombinedStatusManager };
+        var writableTable = VirtualAlloc(0, 4096, 0x3000, 0x04);
+        var readOnlyTable = VirtualAlloc(0, 4096, 0x3000, 0x04);
+        try
+        {
+            *(Character.CharacterVirtualTable*)writableTable = castOnly;
+            combined.Character.VirtualTable = (Character.CharacterVirtualTable*)writableTable;
+            Check(CharacterCombatRead.TryRead((nint)(&combined), out hasCast, out _, out hasStatus, out _)
+                  && hasCast && !hasStatus,
+                "writable vtable reports cast-only correctly");
+            *(Character.CharacterVirtualTable*)writableTable = statusOnly;
+            Check(CharacterCombatRead.TryRead((nint)(&combined), out hasCast, out _, out hasStatus, out _)
+                  && !hasCast && hasStatus,
+                "writable vtable replacement is never poisoned by cache");
+
+            *(Character.CharacterVirtualTable*)readOnlyTable = combinedTable;
+            Check(VirtualProtect(readOnlyTable, 4096, 0x02, out _), "VirtualProtect marks test vtable read-only");
+            combined.Character.VirtualTable = (Character.CharacterVirtualTable*)readOnlyTable;
+            Check(CharacterCombatRead.TryRead((nint)(&combined), out hasCast, out castSnap, out hasStatus, out statusSnap)
+                  && hasCast && castSnap.ActionId == 100 && hasStatus && statusSnap.Status[0].StatusId == 55,
+                "read-only vtable caches and reads both entries correctly");
+            Check(CharacterCombatRead.TryRead((nint)(&combined), out hasCast, out _, out hasStatus, out _)
+                  && hasCast && hasStatus,
+                "repeated read-only vtable access hits cache cleanly");
+        }
+        finally
+        {
+            if (writableTable != 0) VirtualFree(writableTable, 0, 0x8000);
+            if (readOnlyTable != 0) VirtualFree(readOnlyTable, 0, 0x8000);
+        }
+    }
+
+    [DllImport("kernel32.dll")] private static extern nint VirtualAlloc(nint address, nuint size, uint allocation, uint protect);
+    [DllImport("kernel32.dll")] private static extern bool VirtualProtect(nint address, nuint size, uint protect, out uint old);
+    [DllImport("kernel32.dll")] private static extern bool VirtualFree(nint address, nuint size, uint freeType);
+
+    private struct CharacterWithCastAndStatus
+    {
+        public Character Character;
+        public CastInfo Cast;
+        public StatusManager Statuses;
     }
 
     [UnmanagedCallersOnly]
-    private static unsafe StatusManager* MissingStatusManager(Character* _) => null;
+    private static unsafe CastInfo* PresentCombinedCastInfo(Character* character) =>
+        &((CharacterWithCastAndStatus*)character)->Cast;
 
     [UnmanagedCallersOnly]
-    private static unsafe StatusManager* PresentStatusManager(Character* character) =>
-        &((CharacterWithStatuses*)character)->Statuses;
+    private static unsafe StatusManager* PresentCombinedStatusManager(Character* character) =>
+        &((CharacterWithCastAndStatus*)character)->Statuses;
+
+    [UnmanagedCallersOnly]
+    private static unsafe StatusManager* MissingStatusManager(Character* _) => null;
 
     private struct CharacterWithStatuses
     {
