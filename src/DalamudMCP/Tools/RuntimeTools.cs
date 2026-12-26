@@ -33,12 +33,31 @@ internal sealed class RuntimeTools : IDisposable
         svc.Framework.Update+=Tick;
         Add(registry,"service_list","List constructed Dalamud services as service:<fullName> roots for object_access.",
             Json.Schema(("filter","string","Type name contains",false),("offset","integer","Offset",false),("limit","integer","1..100",false)),Services);
-        Add(registry,"object_access","Inspect or invoke loaded managed types/members (Describe is metadata-only; Read/Query may run getters). Release object handles explicitly.",
+        registry.AddAsync("object_access","object access","Inspect or invoke loaded managed types/members (Describe is metadata-only; Read/Query may run getters). Release object handles explicitly.",
             Json.SchemaWithEnum("action",new[]{"Types","Describe","Read","Query","Write","Invoke","Task","Release"},"Operation",true,
                 ("root","string","service:exact type, type:exact type, or retained o handle",false),("member","string","Exact member id returned by Describe",false),("path","string","Dot/index path",false),
                 ("paths","array of string","At most 32 read paths",false),("fields","array of string","Query projection",false),("where","object","Exact scalar filters",false),("arguments","array of object or string or integer or number or boolean or null","Exact JSON method arguments",false),("value","object or string or integer or number or boolean or null","Write value",false),
-                ("filter","string","Metadata name contains",false),("offset","integer","Offset",false),("limit","integer","1..100",false)),catalog.Access,true);
-        Add(registry,"ffcs_index","Discover FFXIVClientStructs types, members, field layouts, and resolved symbols (no game calls).",
+                ("filter","string","Metadata name contains",false),("offset","integer","Offset",false),("limit","integer","1..100",false)),
+            async args =>
+            {
+                if (disposed) throw new ToolException("Runtime explorer unloaded");
+                var success = false;
+                try
+                {
+                    var action = args.Value<string>("action");
+                    var result = action is null or "Types"
+                        ? await Task.Run<object?>(() => catalog.Access(args)).ConfigureAwait(false)
+                        : await svc.Framework.RunOnFrameworkThread<object?>(() =>
+                        {
+                            if (disposed) throw new ToolException("Runtime explorer unloaded");
+                            return catalog.Access(args);
+                        }).ConfigureAwait(false);
+                    success = true;
+                    return result;
+                }
+                finally { RecordTrace("object_access", success); }
+            }, true);
+        AddBackground(registry,"ffcs_index","Discover FFXIVClientStructs types, members, field layouts, and resolved symbols (no game calls).",
             Json.SchemaWithEnum("action",new[]{"Types","Describe","Layout","Symbols","Unresolved","ByAddr"},"Operation",true,("type","string","Exact FFCS type",false),("filter","string","Name contains",false),("address","string","ByAddr target",false),("offset","integer","Offset",false),("limit","integer","1..100",false)),Index);
         Add(registry,"ffcs_call","Invoke a discovered SDK MemberFunction/StaticAddress scalar/pointer wrapper on the framework thread (virtual/by-ref/struct-by-value refused; borrowed byte* text expires after call).",
             Json.Schema(("type","string","Exact installed FFCS type",true),("member","string","Supported method id from ffcs_index Describe",true),("instance","string","Live this address for an instance method",false),("arguments","array of object or string or integer or number or boolean or null","Exact arguments",false)),native.Call,true);
@@ -65,7 +84,7 @@ internal sealed class RuntimeTools : IDisposable
             {
                 "State" => (object)new{running=!disposed,processId=Environment.ProcessId,independent=true,upstreamEndpoint=(string?)null,pauseSupported=false},
                 "Threads" => ThreadsSnapshot(),
-                "Trace" => new{items=trace.Reverse().Take(RuntimeCatalog.Int(args,"limit",1,100,20)).ToArray()},
+                "Trace" => TraceSnapshot(RuntimeCatalog.Int(args,"limit",1,100,20)),
                 _ => throw new ToolException("action must be one of: State, Threads, Trace"),
             };
         });
@@ -75,6 +94,18 @@ internal sealed class RuntimeTools : IDisposable
         using var proc=Process.GetCurrentProcess();
         return new { threads=proc.Threads.Cast<ProcessThread>().Take(256).Select(t=>new{id=t.Id}).ToArray() };
     }
+    private object TraceSnapshot(int limit)
+    {
+        lock (trace) return new { items = trace.Reverse().Take(limit).ToArray() };
+    }
+    private void RecordTrace(string name, bool success)
+    {
+        lock (trace)
+        {
+            trace.Enqueue(new { tool = name, timestampUtc = DateTime.UtcNow, success });
+            while (trace.Count > 100) trace.Dequeue();
+        }
+    }
     private void Add(ToolRegistry registry,string name,string description,JObject schema,Func<JObject,object?> handler,bool mutating=false)
     {
         registry.Add(name,name.Replace('_',' '),description,schema,args=>
@@ -82,8 +113,18 @@ internal sealed class RuntimeTools : IDisposable
             if(disposed)throw new ToolException("Runtime explorer unloaded");
             var success=false;
             try{var result=handler(args);success=true;return result;}
-            finally{trace.Enqueue(new{tool=name,timestampUtc=DateTime.UtcNow,success});while(trace.Count>100)trace.Dequeue();}
+            finally{RecordTrace(name,success);}
         },mutating);
+    }
+    private void AddBackground(ToolRegistry registry,string name,string description,JObject schema,Func<JObject,object?> handler,bool mutating=false)
+    {
+        registry.AddAsync(name,name.Replace('_',' '),description,schema,args=>Task.Run<object?>(() =>
+        {
+            if(disposed)throw new ToolException("Runtime explorer unloaded");
+            var success=false;
+            try{var result=handler(args);success=true;return result;}
+            finally{RecordTrace(name,success);}
+        }),mutating);
     }
     private void Tick(Dalamud.Plugin.Services.IFramework _) { observations.Tick(); }
     private IDisposable InstallNative(MethodInfo method,Action<object[]> record)
@@ -136,7 +177,12 @@ internal sealed class RuntimeTools : IDisposable
     private object Index(JObject args)
     {
         var action=args.Value<string>("action");var filter=args.Value<string>("filter");var offset=RuntimeCatalog.Int(args,"offset",0,100000,0);var limit=RuntimeCatalog.Int(args,"limit",1,100,32);
-        var types = cachedFfcsTypes ??= RuntimeCatalog.SafeTypes(ffcs).Where(t => t.IsValueType && !t.ContainsGenericParameters).ToArray();
+        var types = System.Threading.Volatile.Read(ref cachedFfcsTypes);
+        if (types is null)
+        {
+            types = RuntimeCatalog.SafeTypes(ffcs).Where(t => t.IsValueType && !t.ContainsGenericParameters).ToArray();
+            System.Threading.Volatile.Write(ref cachedFfcsTypes, types);
+        }
         if(action=="Types")
         {
             var found=types.Where(t=>string.IsNullOrEmpty(filter)||t.FullName?.Contains(filter,StringComparison.OrdinalIgnoreCase)==true).OrderBy(t=>t.FullName).ToArray();
@@ -149,14 +195,19 @@ internal sealed class RuntimeTools : IDisposable
         }
         var typeFilter = args.Value<string>("type");
         var address = action == "ByAddr" ? NativeAccess.Address(args["address"]) : (ulong?)null;
-        var entries = cachedFfcsAddresses ??= types.SelectMany(type =>
-            (type.GetNestedType("Addresses", RuntimeCatalog.All)?.GetFields(RuntimeCatalog.All) ?? Array.Empty<FieldInfo>())
-                .Where(f => f.IsStatic)
-                .Select(f =>
-                {
-                    var symType = f.FieldType;
-                    return (type, f, symType.GetField("Value", RuntimeCatalog.All), symType.GetField("String", RuntimeCatalog.All));
-                })).ToArray();
+        var entries = System.Threading.Volatile.Read(ref cachedFfcsAddresses);
+        if (entries is null)
+        {
+            entries = types.SelectMany(type =>
+                (type.GetNestedType("Addresses", RuntimeCatalog.All)?.GetFields(RuntimeCatalog.All) ?? Array.Empty<FieldInfo>())
+                    .Where(f => f.IsStatic)
+                    .Select(f =>
+                    {
+                        var symType = f.FieldType;
+                        return (type, f, symType.GetField("Value", RuntimeCatalog.All), symType.GetField("String", RuntimeCatalog.All));
+                    })).ToArray();
+            System.Threading.Volatile.Write(ref cachedFfcsAddresses, entries);
+        }
         var rows = new List<object>();
         foreach (var (type, field, valueField, stringField) in entries)
         {

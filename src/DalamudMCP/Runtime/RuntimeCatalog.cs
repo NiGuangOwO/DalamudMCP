@@ -15,11 +15,38 @@ namespace DalamudMCP.Runtime;
 internal sealed class RuntimeCatalog : IDisposable
 {
     internal const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+    private readonly object sync = new();
     private readonly Dictionary<string, object> handles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MemberInfo> members = new(StringComparer.Ordinal);
+    private readonly Func<IEnumerable<Type>> defaultTypes;
+    private Type[]? cachedTypes;
+    private int cachedAssemblyCount = -1;
     private long nextHandle;
     internal Func<string, object?> Service { get; init; } = _ => null;
-    internal Func<IEnumerable<Type>> Types { get; init; } = () => AppDomain.CurrentDomain.GetAssemblies().SelectMany(SafeTypes);
+    internal Func<IEnumerable<Type>> Types { get; init; }
+
+    internal RuntimeCatalog()
+    {
+        defaultTypes = LoadAppDomainTypes;
+        Types = defaultTypes;
+    }
+
+    private IEnumerable<Type> LoadAppDomainTypes()
+    {
+        var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+        lock (sync)
+        {
+            if (cachedTypes is not null && cachedAssemblyCount == assemblies.Length)
+                return cachedTypes;
+        }
+        var collected = assemblies.SelectMany(SafeTypes).ToArray();
+        lock (sync)
+        {
+            cachedTypes = collected;
+            cachedAssemblyCount = assemblies.Length;
+        }
+        return collected;
+    }
 
     internal static IEnumerable<Type> SafeTypes(Assembly assembly)
     {
@@ -34,17 +61,21 @@ internal sealed class RuntimeCatalog : IDisposable
     }
     internal string Keep(object value)
     {
-        foreach (var entry in handles) if (ReferenceEquals(entry.Value, value)) return entry.Key;
-        if (handles.Count >= 128) throw new ToolException("128 retained objects reached; release unused handles");
-        var id = "o" + ++nextHandle;
-        handles.Add(id, value);
-        return id;
+        lock (sync)
+        {
+            foreach (var entry in handles) if (ReferenceEquals(entry.Value, value)) return entry.Key;
+            if (handles.Count >= 128) throw new ToolException("128 retained objects reached; release unused handles");
+            var id = "o" + ++nextHandle;
+            handles.Add(id, value);
+            return id;
+        }
     }
     internal (Type Type, object? Value) Root(string root)
     {
         if (root.StartsWith("type:", StringComparison.Ordinal)) return (ResolveType(root[5..]), null);
-        object? value = root.StartsWith("service:", StringComparison.Ordinal) ? Service(root[8..])
-            : handles.TryGetValue(root, out var found) ? found : null;
+        object? value;
+        if (root.StartsWith("service:", StringComparison.Ordinal)) value = Service(root[8..]);
+        else lock (sync) value = handles.TryGetValue(root, out var found) ? found : null;
         return value is null ? throw new ToolException("Service/object handle unavailable: " + root) : (value.GetType(), value);
     }
     internal string Id(MemberInfo member)
@@ -53,13 +84,18 @@ internal sealed class RuntimeCatalog : IDisposable
         try { token = member.MetadataToken.ToString("X8"); }
         catch (InvalidOperationException) { token = "SYN_" + member.MemberType + "_" + member.Name + "_" + (member is MethodBase mb ? string.Join(",", mb.GetParameters().Select(p => p.ParameterType.Name)) : ""); }
         var id = member.Module.ModuleVersionId.ToString("N") + ":" + token;
-        if (members.Count < 32768) members[id] = member;
-        else if (!members.ContainsKey(id)) throw new ToolException("Metadata budget reached; reload the plugin to reset");
+        lock (sync)
+        {
+            if (members.Count < 32768) members[id] = member;
+            else if (!members.ContainsKey(id)) throw new ToolException("Metadata budget reached; reload the plugin to reset");
+        }
         return id;
     }
     internal MemberInfo Member(Type owner, string id)
     {
-        if (!members.TryGetValue(id, out var member) || member.DeclaringType is null || !member.DeclaringType.IsAssignableFrom(owner))
+        MemberInfo? member;
+        lock (sync) members.TryGetValue(id, out member);
+        if (member is null || member.DeclaringType is null || !member.DeclaringType.IsAssignableFrom(owner))
             throw new ToolException("Use a member id returned by describe for this type and plugin lifetime");
         return member;
     }
@@ -173,7 +209,12 @@ internal sealed class RuntimeCatalog : IDisposable
             return new { total = types.Length, offset, nextOffset = offset + limit < types.Length ? (int?)(offset + limit) : null, types = types.Skip(offset).Take(limit).ToArray() };
         }
         var root = args.Value<string>("root") ?? throw new ToolException("root is required");
-        if (action == "Release") return new { released = handles.Remove(root) };
+        if (action == "Release")
+        {
+            bool released;
+            lock (sync) released = handles.Remove(root);
+            return new { released };
+        }
         var (type, value) = Root(root);
         if (action == "Describe") return Describe(type, args.Value<string>("filter"), Int(args,"offset",0,100000,0), Int(args,"limit",1,100,32));
         if (action == "Read")
@@ -232,5 +273,5 @@ internal sealed class RuntimeCatalog : IDisposable
         if (args[name]!.Type != JTokenType.Integer || !int.TryParse(args[name]!.ToString(), out var n) || n < min || n > max) throw new ToolException($"{name} must be an integer in {min}..{max}");
         return n;
     }
-    public void Dispose() { handles.Clear(); members.Clear(); }
+    public void Dispose() { lock (sync) { handles.Clear(); members.Clear(); cachedTypes = null; cachedAssemblyCount = -1; } }
 }

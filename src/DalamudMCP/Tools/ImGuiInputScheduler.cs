@@ -31,7 +31,17 @@ internal static partial class ImGuiInputTools
     private static readonly ImGuiContextHookCallback PostCallback = CreatePostCallback();
     private static readonly List<Action> AfterInput = new();
     private static readonly List<FrameRead> FrameReads = new();
+    private static int hookInitialized;
+    private static int firstFrameSeen;
+    private static int pendingFrameWork;
+    private static int pendingPostCount;
     private const int FrameReadTimeoutMs = 2000;
+
+    private static void SyncFrameWorkCountLocked() =>
+        System.Threading.Volatile.Write(ref pendingFrameWork, FrameReads.Count + Pending.Count + HeldKeys.Count + Cancellations.Count);
+
+    private static void SyncPostCountLocked() =>
+        System.Threading.Volatile.Write(ref pendingPostCount, AfterInput.Count);
     private static unsafe ImGuiContextHookCallback CreateFrameCallback() => OnFrame;
     private static unsafe ImGuiContextHookCallback CreatePostCallback() => OnFramePost;
 
@@ -57,11 +67,12 @@ internal static partial class ImGuiInputTools
             if (FrameReads.Count >= 4) return Json.ToolError("Dear ImGui's frame read queue is full (4 requests).");
             read = new FrameRead(copy, Environment.TickCount64 + FrameReadTimeoutMs);
             FrameReads.Add(read);
+            SyncFrameWorkCountLocked();
         }
 
         try { return await read.Completion.Task.WaitAsync(TimeSpan.FromMilliseconds(FrameReadTimeoutMs)).ConfigureAwait(false); }
         catch (TimeoutException) { return Json.ToolError("Timed out waiting for a completed Dear ImGui frame."); }
-        finally { lock (Sync) FrameReads.Remove(read); }
+        finally { lock (Sync) { FrameReads.Remove(read); SyncFrameWorkCountLocked(); } }
     }
 
     // NewFramePre runs on the ImGui thread, before NewFrame clears the previous draw data.
@@ -73,6 +84,7 @@ internal static partial class ImGuiInputTools
 
         var read = FrameReads[0];
         FrameReads.RemoveAt(0);
+        SyncFrameWorkCountLocked();
         if (Environment.TickCount64 >= read.Deadline)
         {
             read.Completion.TrySetResult(Json.ToolError("Timed out waiting for a completed Dear ImGui frame."));
@@ -88,15 +100,24 @@ internal static partial class ImGuiInputTools
         if (svc.PluginInterface is null || hooked) return;
         firstFrame = NewCompletion<bool>();
         hookError = null;
+        System.Threading.Volatile.Write(ref hookInitialized, 0);
+        System.Threading.Volatile.Write(ref firstFrameSeen, 0);
+        System.Threading.Volatile.Write(ref pendingFrameWork, 0);
+        System.Threading.Volatile.Write(ref pendingPostCount, 0);
         svc.PluginInterface.UiBuilder.Draw += OnDraw;
         hooked = true;
     }
 
     private static unsafe void OnDraw()
     {
+        if (System.Threading.Volatile.Read(ref hookInitialized) != 0) return;
         lock (Sync)
         {
-            if (!hooked || hookId != 0 || hookError is not null) return;
+            if (!hooked || hookId != 0 || hookError is not null)
+            {
+                if (hookId != 0 || hookError is not null) System.Threading.Volatile.Write(ref hookInitialized, 1);
+                return;
+            }
             var context = ImGui.GetCurrentContext();
             if (context.IsNull) return;
             try
@@ -121,8 +142,13 @@ internal static partial class ImGuiInputTools
                     hookContext = default;
                     throw new InvalidOperationException("ImGui did not register its completion callback");
                 }
+                System.Threading.Volatile.Write(ref hookInitialized, 1);
             }
-            catch (Exception ex) { hookError = ex.Message; }
+            catch (Exception ex)
+            {
+                hookError = ex.Message;
+                System.Threading.Volatile.Write(ref hookInitialized, 1);
+            }
         }
     }
 
@@ -135,6 +161,7 @@ internal static partial class ImGuiInputTools
             foreach (var read in FrameReads)
                 read.Completion.TrySetResult(Json.ToolError("Dear ImGui frame read cancelled: plugin is unloading."));
             FrameReads.Clear();
+            SyncFrameWorkCountLocked();
             if (!hookContext.IsNull && hookId != 0)
             {
                 var previous = ImGui.GetCurrentContext();
@@ -159,11 +186,16 @@ internal static partial class ImGuiInputTools
             postHookId = 0;
             hookContext = default;
             services = null;
+            System.Threading.Volatile.Write(ref hookInitialized, 0);
+            System.Threading.Volatile.Write(ref firstFrameSeen, 0);
+            System.Threading.Volatile.Write(ref pendingFrameWork, 0);
+            System.Threading.Volatile.Write(ref pendingPostCount, 0);
         }
     }
 
     private static unsafe void OnFramePost(ImGuiContext* context, ImGuiContextHook* hook)
     {
+        if (System.Threading.Volatile.Read(ref pendingPostCount) == 0) return;
         lock (Sync)
         {
             try { FlushCompletions(); }
@@ -173,8 +205,10 @@ internal static partial class ImGuiInputTools
 
     private static void FlushCompletions()
     {
+        if (AfterInput.Count == 0) { SyncPostCountLocked(); return; }
         var completions = AfterInput.ToArray();
         AfterInput.Clear();
+        SyncPostCountLocked();
         foreach (var completion in completions)
         {
             try { completion(); }
@@ -184,6 +218,9 @@ internal static partial class ImGuiInputTools
 
     private static unsafe void OnFrame(ImGuiContext* context, ImGuiContextHook* hook)
     {
+        if (System.Threading.Volatile.Read(ref firstFrameSeen) != 0 &&
+            System.Threading.Volatile.Read(ref pendingFrameWork) == 0)
+            return;
         // Never allow a managed exception to cross the native callback boundary.
         lock (Sync)
         {
@@ -200,7 +237,11 @@ internal static partial class ImGuiInputTools
 
     private static void Tick()
     {
-        firstFrame.TrySetResult(true);
+        if (System.Threading.Volatile.Read(ref firstFrameSeen) == 0)
+        {
+            firstFrame.TrySetResult(true);
+            System.Threading.Volatile.Write(ref firstFrameSeen, 1);
+        }
         if (Pending.Count == 0 && HeldKeys.Count == 0 && Cancellations.Count == 0) return;
         var physical = ObservePhysicalInput();
         var io = ImGui.GetIO();
@@ -359,11 +400,13 @@ internal static partial class ImGuiInputTools
         if (reason is not null) job.Result["reason"] = reason;
         lastOutcome = reason ?? "completed";
         if (Pending.Count != 0 && ReferenceEquals(Pending.Peek(), job)) Pending.Dequeue();
+        SyncFrameWorkCountLocked();
         AfterInput.Add(() =>
         {
             job.Result["endState"] = Snapshot();
             job.Done.TrySetResult(reason is null ? job.Result : Json.ToolError(Json.Serialize(job.Result)));
         });
+        SyncPostCountLocked();
     }
 
     private static void ReleaseKey(ImGuiKey key, PhysicalInput physical)
@@ -375,6 +418,7 @@ internal static partial class ImGuiInputTools
             if (!ImGui.GetIO().AppAcceptingEvents) ClearOwnedKeyState(key);
         }
         HeldKeys.Remove(key);
+        SyncFrameWorkCountLocked();
         UpdateModifier(key, physical);
     }
 
@@ -457,6 +501,7 @@ internal static partial class ImGuiInputTools
     private static void CompletePending(string reason)
     {
         while (Pending.TryDequeue(out var job)) job.Done.TrySetResult(Json.ToolError(reason));
+        SyncFrameWorkCountLocked();
     }
 
     private static void AbortAll(string reason, PhysicalInput physical)
@@ -467,6 +512,8 @@ internal static partial class ImGuiInputTools
         foreach (var completion in Cancellations)
             AfterInput.Add(() => completion.TrySetResult(new JObject { ["cancelled"] = true, ["cleanupConfirmed"] = reason != "plugin_unloading" }));
         Cancellations.Clear();
+        SyncFrameWorkCountLocked();
+        SyncPostCountLocked();
         lastOutcome = reason;
     }
 
@@ -480,6 +527,7 @@ internal static partial class ImGuiInputTools
             if (Cancellations.Count >= 8) return Json.ToolError("Cancellation queue is full (8 requests).");
             completion = NewCompletion<object?>();
             Cancellations.Add(completion);
+            SyncFrameWorkCountLocked();
         }
         if (await Task.WhenAny(completion.Task, Task.Delay(2000)).ConfigureAwait(false) == completion.Task)
             return await completion.Task.ConfigureAwait(false);
@@ -580,6 +628,7 @@ internal static partial class ImGuiInputTools
             if (Pending.Count >= 8) return Json.ToolError("ImGui input queue is full (8 jobs).");
             job.Deadline = Environment.TickCount64 + job.TimeoutMs;
             Pending.Enqueue(job);
+            SyncFrameWorkCountLocked();
         }
         if (await Task.WhenAny(job.Done.Task, Task.Delay(job.TimeoutMs + 100)).ConfigureAwait(false) == job.Done.Task)
             return await job.Done.Task.ConfigureAwait(false);

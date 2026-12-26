@@ -54,6 +54,17 @@ unsafe class Program
         Check(CombatPacketReader.Copy((ulong)&h, (ulong)effects, (ulong)targets) == null, "oversized target count refused before reading arrays");
         h.NumTargets = 0;
         Check(CombatPacketReader.Copy((ulong)&h, 0, 0) is { Effects.Length: 0, Targets.Length: 0 }, "zero-target abilities are retained");
+        Check(CombatPacketReader.TryCopyPooled((ulong)&h, 0, 0, out var pooledZero) && pooledZero.Effects == null && pooledZero.Targets == null, "pooled zero-target copy skips array pool");
+        pooledZero.Return();
+        h.NumTargets = 32;
+        Check(CombatPacketReader.TryCopyPooled((ulong)&h, (ulong)effects, (ulong)targets, out var pooledMax)
+              && pooledMax.EffectsLength == 2048 && pooledMax.TargetsLength == 256
+              && pooledMax.Effects != null && pooledMax.Targets != null,
+            "pooled 32-target copy fills rented buffers");
+        pooledMax.Return();
+        h.NumTargets = 33;
+        Check(!CombatPacketReader.TryCopyPooled((ulong)&h, (ulong)effects, (ulong)targets, out _), "pooled copy refuses oversized target count");
+        Check(!CombatPacketReader.TryCopyPooled(1, 1, 1, out _), "pooled copy refuses invalid header");
         var pageMemory = VirtualAlloc(0, 4096, 0x3000, 0x04);
         try
         {
@@ -61,6 +72,8 @@ unsafe class Program
             h.NumTargets = 1;
             Check(CombatPacketReader.Copy((ulong)&h, (ulong)pageMemory + 4090, (ulong)targets) == null, "short effect array is refused");
             Check(CombatPacketReader.Copy((ulong)&h, (ulong)effects, (ulong)pageMemory + 4092) == null, "short target array is refused");
+            Check(!CombatPacketReader.TryCopyPooled((ulong)&h, (ulong)pageMemory + 4090, (ulong)targets, out _), "pooled copy refuses short effect array");
+            Check(!CombatPacketReader.TryCopyPooled((ulong)&h, (ulong)effects, (ulong)pageMemory + 4092, out _), "pooled copy refuses short target array");
         }
         finally { VirtualFree(pageMemory, 0, 0x8000); }
         var bytes = new CombatRecording(); bytes.Begin(1, 1, 1);

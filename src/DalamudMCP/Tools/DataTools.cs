@@ -37,7 +37,7 @@ internal static class DataTools
 
     public static void Register(ToolRegistry registry, GameServices svc)
     {
-        registry.Add(
+        registry.AddAsync(
             "game_data",
             "Browse or search Excel game data",
             "List Excel sheets (list_sheets), inspect sheet metadata (sheet_info), search text columns (search), or read one row by rowId (row).",
@@ -49,16 +49,16 @@ internal static class DataTools
                 ("max", "integer", "Max results (default 25 search / 200 list_sheets).", false),
                 ("rowId", "integer", "Row id for row.", false),
                 ("subrowId", "integer", "Optional subrow id for row.", false)),
-            args => args.Value<string>("action") switch
+            args => System.Threading.Tasks.Task.Run<object?>(() => args.Value<string>("action") switch
             {
                 "list_sheets" => ListSheets(svc, args),
                 "sheet_info" => SheetInfo(svc, args),
                 "search" => SearchGameData(svc, args),
                 "row" => GetGameDataRow(svc, args),
                 _ => throw new ToolException("action must be one of: list_sheets, sheet_info, search, row"),
-            });
+            }));
 
-        registry.Add(
+        registry.AddAsync(
             "lookup_game_entity",
             "Look up item, action, status, territory, or job",
             "Look up one Item, Action, Status, TerritoryType, or ClassJob by id or name (omit id for class_job to list all).",
@@ -66,7 +66,7 @@ internal static class DataTools
                 ("id", "integer", "Row id for the selected kind.", false),
                 ("name", "string", "Name (case-insensitive; substring for territory or item with contains=true).", false),
                 ("contains", "boolean", "Substring search for item name (default false).", false)),
-            args =>
+            args => System.Threading.Tasks.Task.Run<object?>(() =>
             {
                 var kind = args.Value<string>("kind");
                 var mapped = (JObject)args.DeepClone();
@@ -92,7 +92,7 @@ internal static class DataTools
                     "class_job" => GetClassJob(svc, mapped),
                     _ => throw new ToolException("kind must be one of: item, action, status, territory, class_job"),
                 };
-            });
+            }));
     }
 
     // ------------------------------------------------------------- handlers

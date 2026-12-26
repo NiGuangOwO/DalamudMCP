@@ -61,18 +61,18 @@ internal static class MemoryTools
             ("signature", "string", "Byte pattern with ?? wildcards (scan_signature).", false),
             ("maxResults", "integer", "Max matches (default 1; 0=up to 4096).", false));
         inspectSchema["properties"]!["section"]!["enum"] = new JArray("text", "data", "rdata", "module");
-        registry.Add(
+        registry.AddAsync(
             "memory_inspect",
             "Inspect memory region, module sections, or scan signatures",
             "Describe OS memory region state (region), return game module base/sections (module_info), or scan a pattern (scan_signature).",
             inspectSchema,
-            args => args.Value<string>("action") switch
+            args => System.Threading.Tasks.Task.Run<object?>(() => args.Value<string>("action") switch
             {
                 "region" => QueryRegion(args),
                 "module_info" => ModuleInfo(svc),
                 "scan_signature" => ScanSignature(svc, args),
                 _ => throw new ToolException("action must be one of: region, module_info, scan_signature"),
-            });
+            }));
     }
 
     // ------------------------------------------------------------- handlers

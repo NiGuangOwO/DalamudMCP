@@ -103,17 +103,25 @@ public sealed class GameServices
     public static IReadOnlyCollection<string> KnownSheetNames =>
         (IReadOnlyCollection<string>)SheetRowTypes.Value.Keys;
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Func<GameServices, object?>> SheetGetters = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Func<GameServices, object?>> SubrowSheetGetters = new();
+    private static readonly System.Reflection.MethodInfo TypedSheetMethod =
+        typeof(GameServices).GetMethod(nameof(BoxSheet), BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly System.Reflection.MethodInfo TypedSubrowSheetMethod =
+        typeof(GameServices).GetMethod(nameof(BoxSubrowSheet), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    private static object? BoxSheet<T>(GameServices svc) where T : struct, Lumina.Excel.IExcelRow<T> => svc.Sheet<T>();
+    private static object? BoxSubrowSheet<T>(GameServices svc) where T : struct, Lumina.Excel.IExcelSubrow<T> => svc.SubrowSheet<T>();
+
     /// <summary>Strongly typed sheet, resolved from a run-time <see cref="Type"/>.</summary>
     public object? TypedSheet(Type rowType) =>
-        typeof(GameServices).GetMethod(nameof(Sheet))!
-            .MakeGenericMethod(rowType)
-            .Invoke(this, null);
+        SheetGetters.GetOrAdd(rowType, static t =>
+            TypedSheetMethod.MakeGenericMethod(t).CreateDelegate<Func<GameServices, object?>>())(this);
 
     /// <summary>Strongly typed subrow sheet, resolved from a run-time <see cref="Type"/>.</summary>
     public object? TypedSubrowSheet(Type rowType) =>
-        typeof(GameServices).GetMethod(nameof(SubrowSheet))!
-            .MakeGenericMethod(rowType)
-            .Invoke(this, null);
+        SubrowSheetGetters.GetOrAdd(rowType, static t =>
+            TypedSubrowSheetMethod.MakeGenericMethod(t).CreateDelegate<Func<GameServices, object?>>())(this);
 
     /// <summary>Shorthand for a subrow Excel sheet lookup.</summary>
     public Lumina.Excel.SubrowExcelSheet<T> SubrowSheet<T>() where T : struct, Lumina.Excel.IExcelSubrow<T> =>

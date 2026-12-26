@@ -289,8 +289,8 @@ internal static partial class ImGuiInputTools
         if (down) ValidateTarget(job, true);
         if (!down && job.Kind == "key" && !HeldKeys.ContainsKey(key)) throw new ToolException("key is not agent-owned");
         ImGui.GetIO().AddKeyEvent(key, down);
-        if (down) { job.Keys.Add(key); HeldKeys[key] = Environment.TickCount64 + job.HoldMs; heldBaseline ??= job.Baseline; }
-        else { job.Keys.Remove(key); HeldKeys.Remove(key); }
+        if (down) { job.Keys.Add(key); HeldKeys[key] = Environment.TickCount64 + job.HoldMs; heldBaseline ??= job.Baseline; SyncFrameWorkCountLocked(); }
+        else { job.Keys.Remove(key); HeldKeys.Remove(key); SyncFrameWorkCountLocked(); }
         UpdateModifier(key);
         job.InjectedEvents++;
         job.Trace.Add($"key {key} {(down ? "down" : "up")}");

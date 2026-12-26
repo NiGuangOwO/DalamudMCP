@@ -66,10 +66,20 @@ try{
  detour.Original=Delegate.CreateDelegate(detour.Detour.GetType(),typeof(NativeFixture).GetMethod(nameof(NativeFixture.Sum))!);
  Check((int)detour.Detour.DynamicInvoke(2,3)! ==5,"native detour preserves original scalar return");
  using var observed=new RuntimeObservations(catalog,()=>true);
+ observed.Tick(); // idle fast-path with zero active observations
  var watcher=JObject.FromObject(observed.Manage(new JObject{["action"]="Add",["mode"]="Memwatch",["address"]=address,["captureBytes"]=4,["maxRecords"]=1}));observed.Tick();
  var page=(JObject)observed.Evidence(new JObject{["action"]="List"});
  Check(((JArray)page["items"]!).Count==1,"memory watch emits bounded evidence");
  observed.Tick();Check(((JArray)JObject.FromObject(observed.Manage(new JObject{["action"]="List"}))["observations"]!).Count==0,"record budget automatically removes observation");
+ observed.Tick(); // back to idle fast-path after removal
+ Parallel.For(0, 16, _ =>
+ {
+  var d = catalog.Describe(typeof(Fixture), null, 0, 100);
+  var id = catalog.Id(typeof(Fixture).GetMethod(nameof(Fixture.Add))!);
+  if (d.Value<int>("total") <= 0 || string.IsNullOrEmpty(id))
+   throw new Exception("concurrent catalog metadata read failed");
+ });
+ Check(true, "concurrent RuntimeCatalog Describe/Id calls stay thread-safe");
  var eventId=catalog.Id(typeof(Fixture).GetEvent(nameof(Fixture.Changed))!);
  observed.Manage(new JObject{["action"]="Add",["mode"]="Hostevent",["instance"]=handle,["member"]=eventId});obj.Raise();
  Check(((JArray)((JObject)observed.Evidence(new JObject{["cursor"]=page["nextCursor"]}))["items"]!).Count==1,"discovered host event records evidence");

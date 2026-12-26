@@ -27,7 +27,7 @@ internal sealed class CombatRecorder : IDisposable
 {
     private readonly GameServices svc;
     private Hook<ActionEffectHandler.Delegates.Receive>? hook;
-    private readonly ConcurrentQueue<(long Time, uint Source, ActionEffectHandler.Header Header, byte[] Effects, byte[] Targets)> pending = new();
+    private readonly ConcurrentQueue<(long Time, uint Source, CombatPacketReader.PooledPacket Packet)> pending = new();
     private CombatRecording recording = new();
     private readonly CombatArchive? archive;
     private readonly Dictionary<uint, (uint Owner, ulong Id)> actors = new();
@@ -363,12 +363,16 @@ internal sealed class CombatRecorder : IDisposable
             {
                 if (enabled)
                 {
-                    var copied = CombatPacketReader.Copy((ulong)header, (ulong)effects, (ulong)targets);
-                    if (copied is { } packet)
+                    if (CombatPacketReader.TryCopyPooled((ulong)header, (ulong)effects, (ulong)targets, out var packet))
                     {
                         if (enabled && Interlocked.Increment(ref pendingCount) <= 2048)
-                            pending.Enqueue((Now, source, packet.Header, packet.Effects, packet.Targets));
-                        else { Interlocked.Decrement(ref pendingCount); Interlocked.Increment(ref droppedPackets); }
+                            pending.Enqueue((Now, source, packet));
+                        else
+                        {
+                            packet.Return();
+                            Interlocked.Decrement(ref pendingCount);
+                            Interlocked.Increment(ref droppedPackets);
+                        }
                     }
                     else Interlocked.Increment(ref invalidPackets);
                 }
@@ -545,40 +549,54 @@ internal sealed class CombatRecorder : IDisposable
     {
         for (var i = 0; i < 2048 && pending.TryDequeue(out var p); i++)
         {
-            System.Threading.Interlocked.Decrement(ref pendingCount);
-            var targetIds = MemoryMarshal.Cast<byte, ulong>(p.Targets.AsSpan());
-            actors.TryGetValue(p.Source, out var actor);
-            var own = p.Source == localId || actor.Owner == localId;
-            if (recording.Active == null && !own) continue;
-            if (!allActors && !own && !targetIds.Contains((ulong)localId)) continue;
-            var targets = new JArray();
-            for (var t = 0; t < targetIds.Length; t++)
+            Interlocked.Decrement(ref pendingCount);
+            try
             {
-                var entries = new JArray();
-                for (var e = 0; e < 8; e++)
+                var targetsSpan = p.Packet.Targets is { } targetBuf
+                    ? targetBuf.AsSpan(0, p.Packet.TargetsLength)
+                    : ReadOnlySpan<byte>.Empty;
+                var effectsSpan = p.Packet.Effects is { } effectBuf
+                    ? effectBuf.AsSpan(0, p.Packet.EffectsLength)
+                    : ReadOnlySpan<byte>.Empty;
+                var targetIds = MemoryMarshal.Cast<byte, ulong>(targetsSpan);
+                actors.TryGetValue(p.Source, out var actor);
+                var own = p.Source == localId || actor.Owner == localId;
+                if (recording.Active == null && !own) continue;
+                if (!allActors && !own && !targetIds.Contains((ulong)localId)) continue;
+                var targets = new JArray();
+                for (var t = 0; t < targetIds.Length; t++)
                 {
-                    var offset = t * 64 + e * 8;
-                    var effect = MemoryMarshal.Read<ActionEffectHandler.Effect>(p.Effects.AsSpan(offset, 8));
-                    if (effect.Type == 0) continue;
-                    entries.Add(CombatEffectJson.Decode(effect.Type, effect.Param0, effect.Param1, effect.Param2, effect.Param3, effect.Param4, effect.Value));
+                    var entries = new JArray();
+                    for (var e = 0; e < 8; e++)
+                    {
+                        var offset = t * 64 + e * 8;
+                        var effect = MemoryMarshal.Read<ActionEffectHandler.Effect>(effectsSpan.Slice(offset, 8));
+                        if (effect.Type == 0) continue;
+                        entries.Add(CombatEffectJson.Decode(effect.Type, effect.Param0, effect.Param1, effect.Param2, effect.Param3, effect.Param4, effect.Value));
+                    }
+                    targets.Add(new JObject { ["targetId"] = targetIds[t], ["effects"] = entries });
                 }
-                targets.Add(new JObject { ["targetId"] = targetIds[t], ["effects"] = entries });
+                var header = p.Packet.Header;
+                string? name = null;
+                if ((byte)header.ActionType == 1)
+                {
+                    if (!actionNames.TryGetValue(header.ActionId, out name))
+                    {
+                        name = svc.Sheet<ActionRow>().GetRowOrDefault(header.ActionId)?.Name.ExtractText() ?? "";
+                        if (actionNames.Count < 4096) actionNames[header.ActionId] = name;
+                    }
+                }
+                recording.RecordOwned(p.Time, new JObject { ["type"] = "action_effect", ["sourceId"] = p.Source,
+                    ["ownerId"] = actor.Owner, ["actionId"] = header.ActionId, ["actionName"] = name,
+                    ["actionType"] = (byte)header.ActionType, ["globalSequence"] = header.GlobalSequence,
+                    ["sourceSequence"] = header.SourceSequence,
+                    ["animationLock"] = float.IsFinite(header.AnimationLock) ? header.AnimationLock : null,
+                    ["targets"] = targets }, allowPreRoll: own);
             }
-            string? name = null;
-            if ((byte)p.Header.ActionType == 1)
+            finally
             {
-                if (!actionNames.TryGetValue(p.Header.ActionId, out name))
-                {
-                    name = svc.Sheet<ActionRow>().GetRowOrDefault(p.Header.ActionId)?.Name.ExtractText() ?? "";
-                    if (actionNames.Count < 4096) actionNames[p.Header.ActionId] = name;
-                }
+                p.Packet.Return();
             }
-            recording.RecordOwned(p.Time, new JObject { ["type"] = "action_effect", ["sourceId"] = p.Source,
-                ["ownerId"] = actor.Owner, ["actionId"] = p.Header.ActionId, ["actionName"] = name,
-                ["actionType"] = (byte)p.Header.ActionType, ["globalSequence"] = p.Header.GlobalSequence,
-                ["sourceSequence"] = p.Header.SourceSequence,
-                ["animationLock"] = float.IsFinite(p.Header.AnimationLock) ? p.Header.AnimationLock : null,
-                ["targets"] = targets }, allowPreRoll: own);
         }
     }
 
@@ -621,7 +639,11 @@ internal sealed class CombatRecorder : IDisposable
         // Retain the disabled hook across Stop() so an in-flight detour never hits a disposed trampoline.
         try { if (hook?.IsEnabled == true) hook.Disable(); } catch { }
         recording.End(Now, reason);
-        while (pending.TryDequeue(out _)) Interlocked.Decrement(ref pendingCount);
+        while (pending.TryDequeue(out var dropped))
+        {
+            Interlocked.Decrement(ref pendingCount);
+            dropped.Packet.Return();
+        }
         actors.Clear(); statuses.Clear(); casts.Clear(); deaths.Clear(); actionNames.Clear();
         currentStatuses.Clear(); unavailableActors.Clear(); staleStatuses.Clear(); staleCasts.Clear();
         hasOwnedActor = false;

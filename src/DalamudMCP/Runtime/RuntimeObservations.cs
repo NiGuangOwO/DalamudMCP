@@ -37,6 +37,7 @@ internal sealed class RuntimeObservations : IDisposable
     private static readonly object PatchLock=new();
     private static readonly Dictionary<MethodBase,Action<object?,object[]>> Patches=new();
     private long sequence,next;
+    private int activeCount;
     private bool disposed;
     internal Func<MethodInfo,Action<object[]>,IDisposable>? InstallNative { get; init; }
     internal RuntimeObservations(RuntimeCatalog catalog,Func<bool> allowed){this.catalog=catalog;this.allowed=allowed;}
@@ -50,6 +51,7 @@ internal sealed class RuntimeObservations : IDisposable
 
     internal void Tick()
     {
+        if (System.Threading.Volatile.Read(ref activeCount) == 0) return;
         List<Action>? cleanups = null;
         lock(sync)
         {
@@ -95,7 +97,7 @@ internal sealed class RuntimeObservations : IDisposable
         {
             Action? cleanup;
             bool removed;
-            lock(sync){removed=observations.Remove(args.Value<string>("id")??"",out var obs);cleanup=removed?obs?.Cleanup:null;}
+            lock(sync){removed=observations.Remove(args.Value<string>("id")??"",out var obs);System.Threading.Volatile.Write(ref activeCount,observations.Count);cleanup=removed?obs?.Cleanup:null;}
             try{cleanup?.Invoke();}catch{ }
             return new { removed };
         }
@@ -147,7 +149,7 @@ internal sealed class RuntimeObservations : IDisposable
                 }
             }
             else throw new ToolException("Supported modes: Memwatch, Hostevent, Managedhook, Hook");
-            observations.Add(observation.Id,observation);return new {id=observation.Id,mode,expiresUtc=observation.Expires};
+            observations.Add(observation.Id,observation);System.Threading.Volatile.Write(ref activeCount,observations.Count);return new {id=observation.Id,mode,expiresUtc=observation.Expires};
         }
     }
     private static JToken Summary(object? value)
@@ -165,6 +167,7 @@ internal sealed class RuntimeObservations : IDisposable
     private Action? RemoveLocked(string id)
     {
         if(!observations.Remove(id,out var observation))return null;
+        System.Threading.Volatile.Write(ref activeCount,observations.Count);
         return observation.Cleanup;
     }
     internal object Evidence(JObject args)
