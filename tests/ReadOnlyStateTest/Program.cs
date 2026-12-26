@@ -7,6 +7,8 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.STD;
+using FFXIVClientStructs.STD.Helper;
 using Lumina.Excel.Sheets;
 using Newtonsoft.Json.Linq;
 using PluginLoadTest;
@@ -23,7 +25,7 @@ internal static unsafe class Program
     {
         try
         {
-            Coordinates(); Flags(); Tethers(); Items(); Caps(); Boundaries();
+            Coordinates(); Flags(); Tethers(); Items(); Currencies(); Caps(); Boundaries();
             if (!args.Contains("--no-data")) Data();
             Console.WriteLine($"{checks}/{checks} checks passed");return 0;
         }
@@ -102,6 +104,141 @@ internal static unsafe class Program
         container->IsLoaded=false;
         Check(!ItemStatSlotRead.TryRead((nint)container,InventoryType.EquippedItems,0,1047184,out _,out _),"unloaded container does not use stale materia");
     }
+    private static void InitEmptyMap<TValue>(ref StdMap<uint, TValue> map, out RedBlackTree<StdPair<uint, TValue>, uint, PairKeyExtractor<uint, TValue>>.Node* head)
+        where TValue : unmanaged
+    {
+        head = Alloc<RedBlackTree<StdPair<uint, TValue>, uint, PairKeyExtractor<uint, TValue>>.Node>();
+        head->_Left = head;
+        head->_Parent = head;
+        head->_Right = head;
+        head->_Isnil = true;
+        map.WithOps.Tree.Head = head;
+        map.WithOps.Tree.LongCount = 0;
+    }
+
+    private static RedBlackTree<StdPair<uint, TValue>, uint, PairKeyExtractor<uint, TValue>>.Node* AllocMapNode<TValue>(
+        RedBlackTree<StdPair<uint, TValue>, uint, PairKeyExtractor<uint, TValue>>.Node* head,
+        uint itemId,
+        TValue value)
+        where TValue : unmanaged
+    {
+        var node = Alloc<RedBlackTree<StdPair<uint, TValue>, uint, PairKeyExtractor<uint, TValue>>.Node>();
+        node->_Left = head;
+        node->_Parent = head;
+        node->_Right = head;
+        node->_Isnil = false;
+        node->_Myval = new StdPair<uint, TValue> { Item1 = itemId, Item2 = value };
+        return node;
+    }
+
+    private static void Currencies()
+    {
+        var mgr = Alloc<CurrencyManager>();
+        InitEmptyMap(ref mgr->SpecialItemBucket, out var specialHead);
+        InitEmptyMap(ref mgr->ItemBucket, out var itemHead);
+        InitEmptyMap(ref mgr->ContentItemBucket, out var contentHead);
+
+        Check(CurrencyManagerRead.TryRead((nint)mgr, out var empty, out _) && empty.Length == 0,
+            "empty currency manager with valid sentinels reads zero entries");
+
+        // Special bucket: 2 nodes (left child + root).
+        var specRoot = AllocMapNode(specialHead, 33913, new CurrencyManager.SpecialCurrencyItem { SpecialId = 2, Count = 1234, MaxCount = 4000 });
+        var specLeft = AllocMapNode(specialHead, 10307, new CurrencyManager.SpecialCurrencyItem { SpecialId = 5, Count = 0, MaxCount = 4000 });
+        specRoot->_Left = specLeft;
+        specLeft->_Parent = specRoot;
+        specialHead->_Parent = specRoot;
+        specialHead->_Left = specLeft;
+        specialHead->_Right = specRoot;
+        mgr->SpecialItemBucket.WithOps.Tree.LongCount = 2;
+
+        // Item bucket: 3 nodes (root + left + right) including Sacks of Nuts (26533) and itemId 0.
+        var itemRoot = AllocMapNode(itemHead, 26533, new CurrencyManager.CurrencyItem { Count = 2500, MaxCount = 4000 });
+        var itemLeft = AllocMapNode(itemHead, 0, new CurrencyManager.CurrencyItem { Count = 99, MaxCount = 100 });
+        var itemRight = AllocMapNode(itemHead, 26807, new CurrencyManager.CurrencyItem { Count = 1000, MaxCount = 1500 });
+        itemRoot->_Left = itemLeft;
+        itemRoot->_Right = itemRight;
+        itemLeft->_Parent = itemRoot;
+        itemRight->_Parent = itemRoot;
+        itemHead->_Parent = itemRoot;
+        itemHead->_Left = itemLeft;
+        itemHead->_Right = itemRight;
+        mgr->ItemBucket.WithOps.Tree.LongCount = 3;
+
+        // Content bucket: 2 nodes, one duplicating itemId 26533 to test dedupe across buckets.
+        var contentRoot = AllocMapNode(contentHead, 37549, new CurrencyManager.ContentCurrencyItem { Count = 42, MaxCount = 9999 });
+        var contentLeft = AllocMapNode(contentHead, 26533, new CurrencyManager.ContentCurrencyItem { Count = 999, MaxCount = 4000 });
+        contentRoot->_Left = contentLeft;
+        contentLeft->_Parent = contentRoot;
+        contentHead->_Parent = contentRoot;
+        contentHead->_Left = contentLeft;
+        contentHead->_Right = contentRoot;
+        mgr->ContentItemBucket.WithOps.Tree.LongCount = 2;
+
+        Check(CurrencyManagerRead.TryRead((nint)mgr, out var entries, out _) && entries.Length == 7,
+            "all three currency buckets read in full via guarded traversal");
+        Check(entries[0] == new ManagedCurrencyEntry(10307, 0, "special")
+            && entries[1] == new ManagedCurrencyEntry(33913, 1234, "special")
+            && entries[2] == new ManagedCurrencyEntry(0, 99, "item")
+            && entries[3] == new ManagedCurrencyEntry(26533, 2500, "item")
+            && entries[4] == new ManagedCurrencyEntry(26807, 1000, "item")
+            && entries[5] == new ManagedCurrencyEntry(26533, 999, "content")
+            && entries[6] == new ManagedCurrencyEntry(37549, 42, "content"),
+            "currency entries preserve in-order traversal, buckets, and zero counts");
+
+        var currencies = new JArray
+        {
+            new JObject { ["slot"] = 0, ["itemId"] = 33913u, ["name"] = "Existing", ["count"] = 777u },
+        };
+        var existingIds = new HashSet<uint> { 33913u };
+        CurrencyManagerRead.AppendManagedCurrencies(currencies, existingIds, entries, id => $"item-{id}");
+        Check(currencies.Count == 5, "append skips zero itemId and deduplicates inventory and later buckets");
+        Check(currencies[0]!.Value<int>("slot") == 0 && currencies[0]!.Value<uint>("count") == 777,
+            "existing inventory currency slot and count are preserved");
+        Check(currencies[1]!.Value<uint>("itemId") == 10307 && currencies[1]!.Value<uint>("count") == 0
+            && currencies[1]!["slot"]!.Type == JTokenType.Null && currencies[1]!.Value<string>("bucket") == "special",
+            "managed zero balance entry is preserved with null slot and bucket");
+        Check(currencies[2]!.Value<uint>("itemId") == 26533 && currencies[2]!.Value<uint>("count") == 2500
+            && currencies[2]!.Value<string>("bucket") == "item",
+            "first managed bucket entry wins on cross-bucket duplicate itemId");
+
+        // Fault and corruption checks.
+        Check(!CurrencyManagerRead.TryRead(0, out var bad, out _) && bad.Length == 0, "null currency manager refused");
+        Check(!CurrencyManagerRead.TryRead(1, out bad, out _) && bad.Length == 0, "unreadable currency manager refused");
+
+        var savedHead = mgr->ItemBucket.WithOps.Tree.Head;
+        mgr->ItemBucket.WithOps.Tree.Head = null;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "null bucket head refused without partial entries");
+        mgr->ItemBucket.WithOps.Tree.Head = savedHead;
+
+        itemHead->_Isnil = false;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "non-nil sentinel head refused");
+        itemHead->_Isnil = true;
+
+        mgr->ItemBucket.WithOps.Tree.LongCount = -1;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "negative bucket count refused");
+        mgr->ItemBucket.WithOps.Tree.LongCount = CurrencyManagerRead.MaxBucketSize + 1;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "oversized bucket count refused");
+        mgr->ItemBucket.WithOps.Tree.LongCount = 2;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "under-reported bucket count refused");
+        mgr->ItemBucket.WithOps.Tree.LongCount = 4;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "over-reported bucket count refused");
+        mgr->ItemBucket.WithOps.Tree.LongCount = 3;
+
+        // Corrupt a later bucket (content) with a cycle -> entire TryRead fails cleanly.
+        var savedRight = contentRoot->_Right;
+        contentRoot->_Right = contentRoot;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "self-cycle in later bucket fails whole read cleanly");
+        contentRoot->_Right = contentLeft;
+        contentLeft->_Right = contentRoot;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "ancestor-cycle in bucket fails whole read cleanly");
+        contentLeft->_Right = contentHead;
+        contentRoot->_Right = savedRight;
+
+        // Bucket claims empty while root is non-nil.
+        mgr->ContentItemBucket.WithOps.Tree.LongCount = 0;
+        Check(!CurrencyManagerRead.TryRead((nint)mgr, out bad, out _) && bad.Length == 0, "empty count with non-nil root refused");
+    }
+
     private static void Caps()
     {
         Check(ItemStatMath.Cap(5240,120,100)==629,"crafting head control cap uses rounding rather than flooring");
@@ -123,6 +260,16 @@ internal static unsafe class Program
             Check(!CharacterTetherRead.TryRead((nint)c,123,7,1,out _,out _),"readable GameObject header with incomplete Character is refused");
             var container=Alloc<InventoryContainer>();container->Type=InventoryType.EquippedItems;container->IsLoaded=true;container->Size=1;container->Items=(InventoryItem*)(region+32768-sizeof(InventoryItem)+1);
             Check(!ItemStatSlotRead.TryRead((nint)container,InventoryType.EquippedItems,0,47184,out _,out _),"partial native item at protected page refuses materia read");
+            Check(!CurrencyManagerRead.TryRead(region+32768-sizeof(CurrencyManager)+1,out var badCur,out _) && badCur.Length==0,"partial CurrencyManager at protected page is refused");
+            var mgr=Alloc<CurrencyManager>();
+            InitEmptyMap(ref mgr->SpecialItemBucket,out _);
+            InitEmptyMap(ref mgr->ItemBucket,out var itemHead);
+            InitEmptyMap(ref mgr->ContentItemBucket,out _);
+            mgr->ItemBucket.WithOps.Tree.LongCount=1;
+            itemHead->_Parent=(RedBlackTree<StdPair<uint,CurrencyManager.CurrencyItem>,uint,PairKeyExtractor<uint,CurrencyManager.CurrencyItem>>.Node*)(region+32768-sizeof(RedBlackTree<StdPair<uint,CurrencyManager.CurrencyItem>,uint,PairKeyExtractor<uint,CurrencyManager.CurrencyItem>>.Node)+1);
+            Check(!CurrencyManagerRead.TryRead((nint)mgr,out badCur,out _) && badCur.Length==0,"partial StdMap node at protected page is refused");
+            itemHead->_Parent=(RedBlackTree<StdPair<uint,CurrencyManager.CurrencyItem>,uint,PairKeyExtractor<uint,CurrencyManager.CurrencyItem>>.Node*)(region+32768);
+            Check(!CurrencyManagerRead.TryRead((nint)mgr,out badCur,out _) && badCur.Length==0,"StdMap node pointing into protected page is refused");
         }
         finally { VirtualFree(region,0,0x8000); }
     }

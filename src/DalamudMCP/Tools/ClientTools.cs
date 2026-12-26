@@ -61,7 +61,7 @@ internal static class ClientTools
         registry.Add(
             "get_player_info",
             "Read player attributes, jobs, currency, gauge, cooldowns, buddies, or duty state",
-            "Read one player section. Currency includes Sacks of Nuts, scrips, and other tracked balances without opening the Currency window.",
+            "Read one player section: attributes, job_levels, currency (includes Sacks of Nuts, scrips, and other tracked balances without opening the Currency window), titles_achievements, aetherytes, job_gauge, cooldowns, buddy_list, or duty_state.",
             Json.SchemaWithEnum("section",
                 new[] { "attributes", "job_levels", "currency", "titles_achievements", "aetherytes", "job_gauge", "cooldowns", "buddy_list", "duty_state" },
                 "Player section to read.", true,
@@ -333,20 +333,14 @@ internal static class ClientTools
         }
 
         // The client stores hunt, scrip and content balances in three native maps.
-        var manager = CurrencyManager.Instance();
-        const int maxCurrencyBucketSize = 1024;
-        var managerAvailable = manager is not null
-            && manager->SpecialItemBucket.LongCount is >= 0 and <= maxCurrencyBucketSize
-            && manager->ItemBucket.LongCount is >= 0 and <= maxCurrencyBucketSize
-            && manager->ContentItemBucket.LongCount is >= 0 and <= maxCurrencyBucketSize;
+        var managerAvailable = CurrencyManagerRead.TryRead((nint)CurrencyManager.Instance(), out var managedEntries, out _);
         if (managerAvailable)
         {
-            foreach (var entry in manager->SpecialItemBucket)
-                AddManagedCurrency(entry.Item1, entry.Item2.Count, "special");
-            foreach (var entry in manager->ItemBucket)
-                AddManagedCurrency(entry.Item1, entry.Item2.Count, "item");
-            foreach (var entry in manager->ContentItemBucket)
-                AddManagedCurrency(entry.Item1, entry.Item2.Count, "content");
+            CurrencyManagerRead.AppendManagedCurrencies(
+                currencies,
+                itemIds,
+                managedEntries,
+                id => items.GetRowOrDefault(id)?.Name.ExtractText());
         }
 
         result["currencies"] = currencies;
@@ -356,20 +350,6 @@ internal static class ClientTools
             ["currencyManager"] = managerAvailable,
         };
         return result;
-
-        void AddManagedCurrency(uint itemId, uint count, string bucket)
-        {
-            if (itemId == 0 || !itemIds.Add(itemId)) return;
-
-            currencies.Add(new JObject
-            {
-                ["slot"] = JValue.CreateNull(),
-                ["itemId"] = itemId,
-                ["name"] = items.GetRowOrDefault(itemId)?.Name.ExtractText(),
-                ["count"] = count,
-                ["bucket"] = bucket,
-            });
-        }
     }
 
     private static object TitlesAndAchievements(GameServices svc, JObject args)
