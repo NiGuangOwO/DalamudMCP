@@ -19,8 +19,8 @@ internal sealed class RuntimeCatalog : IDisposable
     private readonly Dictionary<string, object> handles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MemberInfo> members = new(StringComparer.Ordinal);
     private readonly Func<IEnumerable<Type>> defaultTypes;
-    private Type[]? cachedTypes;
-    private int cachedAssemblyCount = -1;
+    // A cached Type references its own assembly. Keep the key and value alive only together.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Assembly, Type[]> typesByAssembly = new();
     private long nextHandle;
     internal Func<string, object?> Service { get; init; } = _ => null;
     internal Func<IEnumerable<Type>> Types { get; init; }
@@ -33,19 +33,11 @@ internal sealed class RuntimeCatalog : IDisposable
 
     private IEnumerable<Type> LoadAppDomainTypes()
     {
-        var assemblies = AppDomain.CurrentDomain.GetAssemblies();
-        lock (sync)
-        {
-            if (cachedTypes is not null && cachedAssemblyCount == assemblies.Length)
-                return cachedTypes;
-        }
-        var collected = assemblies.SelectMany(SafeTypes).ToArray();
-        lock (sync)
-        {
-            cachedTypes = collected;
-            cachedAssemblyCount = assemblies.Length;
-        }
-        return collected;
+        // A reload can replace an assembly without changing the assembly count.
+        return AppDomain.CurrentDomain.GetAssemblies().SelectMany(assembly =>
+            assembly.IsDynamic
+                ? SafeTypes(assembly)
+                : typesByAssembly.GetValue(assembly, static key => SafeTypes(key).ToArray()));
     }
 
     internal static IEnumerable<Type> SafeTypes(Assembly assembly)
@@ -273,5 +265,5 @@ internal sealed class RuntimeCatalog : IDisposable
         if (args[name]!.Type != JTokenType.Integer || !int.TryParse(args[name]!.ToString(), out var n) || n < min || n > max) throw new ToolException($"{name} must be an integer in {min}..{max}");
         return n;
     }
-    public void Dispose() { lock (sync) { handles.Clear(); members.Clear(); cachedTypes = null; cachedAssemblyCount = -1; } }
+    public void Dispose() { lock (sync) { handles.Clear(); members.Clear(); typesByAssembly.Clear(); } }
 }

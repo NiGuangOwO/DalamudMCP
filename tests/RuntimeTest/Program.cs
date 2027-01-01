@@ -27,6 +27,29 @@ if (args.Contains("--sdk"))
 var checks=0;
 void Check(bool ok,string name){ if(!ok)throw new Exception(name); Console.WriteLine("PASS "+name); checks++; }
 bool Reject(Action action){try{action();return false;}catch(ToolException){return true;}}
+[MethodImpl(MethodImplOptions.NoInlining)]
+static WeakReference ScanCollectibleFixture(RuntimeCatalog liveCatalog)
+{
+    var context = new System.Runtime.Loader.AssemblyLoadContext("runtime-test", isCollectible: true);
+    var assembly = context.LoadFromAssemblyPath(typeof(ManagedFixture).Assembly.Location);
+    if (!liveCatalog.Types().Any(type => type.Assembly == assembly && type.Name == nameof(ManagedFixture)))
+        throw new Exception("Collectible fixture not discovered");
+    context.Unload();
+    return new WeakReference(context);
+}
+
+using (var liveCatalog = new RuntimeCatalog())
+{
+    var contextRef = ScanCollectibleFixture(liveCatalog);
+    for (var i = 0; i < 10 && contextRef.IsAlive; i++)
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+    }
+    Check(!contextRef.IsAlive, "runtime type discovery permits collectible assembly unload");
+    GC.KeepAlive(liveCatalog);
+}
+
 using var catalog=new RuntimeCatalog { Types=()=>new[]{typeof(Fixture),typeof(int)}, Service=n=>n=="fixture"?new Fixture():null };
 var obj=new Fixture();var handle=catalog.Keep(obj);
 var backendProbed=false;
