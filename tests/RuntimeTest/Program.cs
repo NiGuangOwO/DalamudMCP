@@ -27,6 +27,57 @@ if (args.Contains("--sdk"))
 var checks=0;
 void Check(bool ok,string name){ if(!ok)throw new Exception(name); Console.WriteLine("PASS "+name); checks++; }
 bool Reject(Action action){try{action();return false;}catch(ToolException){return true;}}
+[MethodImpl(MethodImplOptions.NoInlining)]
+static WeakReference ScanCollectibleFixture(RuntimeCatalog liveCatalog)
+{
+    var context = new System.Runtime.Loader.AssemblyLoadContext("runtime-test", isCollectible: true);
+    var assembly = context.LoadFromAssemblyPath(typeof(ManagedFixture).Assembly.Location);
+    if (!liveCatalog.Types().Any(type => type.Assembly == assembly && type.Name == nameof(ManagedFixture)))
+        throw new Exception("Collectible fixture not discovered");
+    var listed = JObject.FromObject(liveCatalog.Access(new JObject { ["action"] = "Types", ["filter"] = nameof(ManagedFixture) }));
+    if (listed["types"] is not JArray types || !types.Values<string>().Contains(nameof(ManagedFixture)))
+        throw new Exception("Collectible fixture not returned by object_access Types");
+    context.Unload();
+    return new WeakReference(context, trackResurrection: true);
+}
+
+static void CollectAndWait(WeakReference reference)
+{
+    for (var i = 0; i < 10 && reference.IsAlive; i++)
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+    }
+}
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static bool ScanDynamicAssemblyTypeAddition(RuntimeCatalog liveCatalog)
+{
+    var dynamicAssembly = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(
+        new AssemblyName("RuntimeCatalogDynamicTest"),
+        System.Reflection.Emit.AssemblyBuilderAccess.RunAndCollect);
+    var module = dynamicAssembly.DefineDynamicModule("RuntimeCatalogDynamicTest");
+    _ = liveCatalog.Types().ToArray();
+    var created = module.DefineType("DynamicAfterScanFixture", TypeAttributes.Public).CreateType();
+    var discovered = created is not null && liveCatalog.Types().Any(t => t == created);
+    GC.KeepAlive(dynamicAssembly);
+    return discovered;
+}
+
+using (var liveCatalog = new RuntimeCatalog())
+{
+    var firstRef = ScanCollectibleFixture(liveCatalog);
+    CollectAndWait(firstRef);
+    Check(!firstRef.IsAlive, "runtime type discovery permits collectible assembly unload");
+
+    var secondRef = ScanCollectibleFixture(liveCatalog);
+    CollectAndWait(secondRef);
+    Check(!secondRef.IsAlive, "runtime type discovery discovers reloaded collectible assembly and permits unload");
+
+    Check(ScanDynamicAssemblyTypeAddition(liveCatalog), "runtime type discovery discovers types added to dynamic assemblies after initial scan");
+    GC.KeepAlive(liveCatalog);
+}
+
 using var catalog=new RuntimeCatalog { Types=()=>new[]{typeof(Fixture),typeof(int)}, Service=n=>n=="fixture"?new Fixture():null };
 var obj=new Fixture();var handle=catalog.Keep(obj);
 var backendProbed=false;
